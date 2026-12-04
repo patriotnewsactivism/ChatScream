@@ -18,9 +18,12 @@ The project uses **Vitest** for unit tests and **Playwright** for E2E tests.
 
 **Services** (16 untested):
 `sanitize`, `stripe`, `streamEnforcement`, `bitrateAdaptation`, `streamHealthMonitor`,
-`streamAnalytics`, `sceneManager`, `destinationRouter`, `claudeService`, `geminiService`,
+`streamAnalytics`, `destinationRouter`, `claudeService`, `geminiService`,
 `realtimeChat`, `cloudStreamingService`, `recordingManager`, `oauthService`, `chatScreamer`,
 `screamLeaderboard`, `streamScheduler`, `RTMPSender`, `sentry`
+
+(Note: `sceneManager` was deleted in the Phase 1 scene-system consolidation;
+its capture half moved to `sourceRegistry`, which is now tested.)
 
 **Hooks** (2 untested): `useAudioPipeline`, `useRealtimeChat`
 
