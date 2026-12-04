@@ -1,5 +1,5 @@
 import "./index.css";
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -10,6 +10,9 @@ import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import ProtectedRoute from './components/ProtectedRoute';
 import PWAInstallPrompt from './components/PWAInstallPrompt';
+import PWAUpdateBanner from './components/PWAUpdateBanner';
+import OfflineIndicator from './components/OfflineIndicator';
+import { registerServiceWorker, requestPersistentStorage, subscribeBroadcastLive } from './services/pwa';
 import RecordingLibraryShortcut from './components/RecordingLibraryShortcut';
 
 const Studio = lazy(() => import('./App'));
@@ -138,6 +141,29 @@ const AppRouter: React.FC = () => {
 };
 
 const App: React.FC = () => {
+  // Service-worker update state: set when a new worker finishes
+  // installing and is waiting. It is NEVER applied automatically —
+  // the banner below only offers it while the studio is not live.
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  // Live state reported by the Studio (App.tsx) via services/pwa.ts —
+  // the banner must hide while a broadcast is live, wherever it renders.
+  const [broadcastLive, setBroadcastLiveState] = useState(false);
+
+  useEffect(() => {
+    // Production PWA worker (no-op in Vite dev and without SW support).
+    // Also asks the storage manager to persist IndexedDB/localStorage
+    // so Android is far less likely to evict saved projects and media.
+    const unregister = registerServiceWorker({
+      onUpdateAvailable: () => setSwUpdateAvailable(true),
+    });
+    void requestPersistentStorage();
+    const unsubscribeLive = subscribeBroadcastLive(setBroadcastLiveState);
+    return () => {
+      unregister();
+      unsubscribeLive();
+    };
+  }, []);
+
   return (
     <ErrorBoundary>
       <BrowserRouter>
@@ -146,6 +172,12 @@ const App: React.FC = () => {
             <AppRouter />
             <RecordingLibraryShortcut />
             <PWAInstallPrompt />
+            <OfflineIndicator />
+            <PWAUpdateBanner
+              updateAvailable={swUpdateAvailable}
+              broadcastLive={broadcastLive}
+              onDismiss={() => setSwUpdateAvailable(false)}
+            />
           </SentryUserProvider>
         </AuthProvider>
       </BrowserRouter>

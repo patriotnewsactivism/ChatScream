@@ -12,6 +12,7 @@ import {
 } from './types';
 import { useAudioPipeline } from './hooks/useAudioPipeline';
 import { useMobileLayout } from './hooks/useMobileLayout';
+import { useDirectorMode } from './hooks/useDirectorMode';
 import { useAutoCaption } from './hooks/useAutoCaption';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useResourceGuard } from './hooks/useResourceGuard';
@@ -22,12 +23,20 @@ import {
   type QualitySignals,
 } from './services/streamQuality';
 import { useLocalRecording } from './hooks/useLocalRecording';
+import { useWakeLock } from './hooks/useWakeLock';
+import { setBroadcastLive } from './services/pwa';
+import {
+  saveResumeSession,
+  loadResumeSession,
+  clearResumeSession,
+} from './services/broadcastSession';
 import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useScenes } from './hooks/useScenes';
 import { sourceRegistry } from './services/sourceRegistry';
 import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
 import ProgramPreview from './components/ProgramPreview';
+import DirectorMode from './components/DirectorMode';
 import DestinationManager from './components/DestinationManager';
 import MediaPreview from './components/MediaPreview';
 import LayoutSelector from './components/LayoutSelector';
@@ -57,9 +66,18 @@ import { ClipBuffer } from './services/clipBuffer';
 import {
   GuestHostService,
   GuestConnection,
+  WaitingGuest,
+  GuestControlAction,
+  ConnectionQuality,
   generateRoomId,
   generateGuestInviteUrl,
 } from './services/webrtcGuestService';
+import {
+  createGuestInvite,
+  generatePairingQrDataUrl,
+  type GuestInvite,
+} from './services/guestInvites';
+import { guestSourceId } from './services/sourceRegistry';
 import { useAuth } from './contexts/AuthContext';
 import { createScreamAlert, ScreamAlert, calculateScreamDuration } from './services/chatScreamer';
 import ScreamOverlay from './components/ScreamOverlay';
@@ -110,6 +128,13 @@ import {
   FileText,
   Calendar,
   ChevronUp,
+  Clapperboard,
+  QrCode,
+  UserCheck,
+  UserX,
+  Signal,
+  RefreshCw,
+  PhoneOff,
 } from 'lucide-react';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -124,6 +149,7 @@ const App: FC = () => {
 
   // mobile layout detection
   const { isLandscape, isCompactLandscape, mobileTip, setMobileTip } = useMobileLayout();
+  const director = useDirectorMode();
   const [isMobile, setIsMobile] = useState(isMobileViewport);
 
   useEffect(() => {
@@ -217,13 +243,12 @@ const App: FC = () => {
   const [broadcastHealth, setBroadcastHealth] = useState<BroadcastStatus | null>(null);
   // Session id of the last broadcast, kept across a reload so the director
   // can rejoin a still-live session instead of starting a second broadcast.
-  const [resumeSessionId, setResumeSessionId] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem('chatscream:lastBroadcastSession');
-    } catch {
-      return null;
-    }
-  });
+  // Loaded from sessionStorage first, then the localStorage mirror
+  // (services/broadcastSession.ts) — the mirror is what survives Android
+  // terminating the browser while the studio sits in the background.
+  const [resumeSessionId, setResumeSessionId] = useState<string | null>(() =>
+    loadResumeSession(),
+  );
   // In-flight GO LIVE guard: repeated presses share one start, never a
   // second broadcast (RTMPSender dedups too; this also disables the UI).
   const broadcastStartingRef = useRef(false);
@@ -280,8 +305,23 @@ const App: FC = () => {
   // guest cameras
   const [guestRoomId] = useState(() => generateRoomId());
   const [guestConnections, setGuestConnections] = useState<GuestConnection[]>([]);
+  // Guests who asked to join and are waiting for the director to admit them.
+  const [waitingGuests, setWaitingGuests] = useState<WaitingGuest[]>([]);
+  // Latest polled connection quality per connected guest (getStats-derived).
+  const [guestQuality, setGuestQuality] = useState<Record<string, ConnectionQuality>>({});
+  // Per-guest mixer state (fader/mute live in the audio engine; these are
+  // the UI mirrors, same pattern as micVolume/isMicMuted).
+  const [guestVolumes, setGuestVolumes] = useState<Record<string, number>>({});
+  const [guestMuted, setGuestMuted] = useState<Record<string, boolean>>({});
+  // Remote mic/camera state the director last requested of each guest.
+  const [guestRemoteMicMuted, setGuestRemoteMicMuted] = useState<Record<string, boolean>>({});
+  const [guestRemoteCamOff, setGuestRemoteCamOff] = useState<Record<string, boolean>>({});
   const [showGuestInvite, setShowGuestInvite] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
+  // Expiring invite + QR pairing code for the current room (Phase 2, item 9).
+  const [guestInvite, setGuestInvite] = useState<GuestInvite | null>(null);
+  const [guestInviteQr, setGuestInviteQr] = useState<string | null>(null);
+  const [guestInviteError, setGuestInviteError] = useState<string | null>(null);
   const [showRecordingStopConfirm, setShowRecordingStopConfirm] = useState(false);
   const [showScreamDemo, setShowScreamDemo] = useState(false);
   const [screamDemoName, setScreamDemoName] = useState('');
@@ -449,6 +489,8 @@ const App: FC = () => {
     sceneVideoLevel = 0,
     audienceMonitorEnabled = false,
     toggleAudienceMonitor,
+    setGuestVolume: setGuestChannelVolume = () => {},
+    setGuestMuted: setGuestChannelMuted = () => {},
   } = useAudioPipeline({
     micStream: cameraStream,
     screenStream,
@@ -505,19 +547,99 @@ const App: FC = () => {
   useEffect(() => {
     const svc = new GuestHostService(
       guestRoomId,
-      (guest) => setGuestConnections((prev) => [...prev, guest]),
-      (id) => setGuestConnections((prev) => prev.filter((g) => g.id !== id)),
+      (guest) => {
+        // A connected camera becomes a selectable source in the scene
+        // editor: registry entry + live stream, bound by `guest:<id>`.
+        sourceRegistry.registerGuestSource(guest.id, guest.displayName);
+        sourceRegistry.attachLiveStream(guestSourceId(guest.id), guest.stream);
+        setGuestConnections((prev) => [...prev.filter((g) => g.id !== guest.id), guest]);
+      },
+      (id) => {
+        sourceRegistry.releaseSource(guestSourceId(id));
+        setGuestConnections((prev) => prev.filter((g) => g.id !== id));
+        setGuestQuality((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      },
+      {
+        onGuestWaiting: (guest) =>
+          setWaitingGuests((prev) => [...prev.filter((g) => g.id !== guest.id), guest]),
+        onWaitingGuestLeft: (id) => setWaitingGuests((prev) => prev.filter((g) => g.id !== id)),
+        onGuestQuality: (id, quality) =>
+          setGuestQuality((prev) =>
+            prev[id]?.score === quality.score && prev[id]?.level === quality.level
+              ? prev
+              : { ...prev, [id]: quality },
+          ),
+      },
     );
     svc.connect();
     guestServiceRef.current = svc;
     return () => svc.disconnect();
   }, [guestRoomId]);
 
+  /** Mint (or reuse) the expiring invite + QR code for the guest modal. */
+  const openGuestInvite = useCallback(async () => {
+    setShowGuestInvite(true);
+    setGuestInviteError(null);
+    if (guestInvite && guestInvite.expiresAt > Date.now()) return;
+    try {
+      const invite = await createGuestInvite(guestRoomId, { token: sessionToken ?? undefined });
+      setGuestInvite(invite);
+      setGuestInviteQr(await generatePairingQrDataUrl(invite.inviteUrl));
+    } catch (err) {
+      // No server / not signed in: the modal falls back to the legacy bare
+      // link and says so, instead of pretending the invite is expiring.
+      setGuestInvite(null);
+      setGuestInviteQr(null);
+      setGuestInviteError(
+        err instanceof Error ? err.message : 'Could not create an expiring invite.',
+      );
+    }
+  }, [guestInvite, guestRoomId, sessionToken]);
+
+  /** Force a fresh invite (rotates the link/QR). */
+  const refreshGuestInvite = useCallback(async () => {
+    setGuestInvite(null);
+    setGuestInviteQr(null);
+    setGuestInviteError(null);
+    try {
+      const invite = await createGuestInvite(guestRoomId, { token: sessionToken ?? undefined });
+      setGuestInvite(invite);
+      setGuestInviteQr(await generatePairingQrDataUrl(invite.inviteUrl));
+    } catch (err) {
+      setGuestInviteError(
+        err instanceof Error ? err.message : 'Could not create an expiring invite.',
+      );
+    }
+  }, [guestRoomId, sessionToken]);
+
   const copyGuestInvite = async () => {
-    const url = generateGuestInviteUrl(guestRoomId);
+    const url = guestInvite?.inviteUrl ?? generateGuestInviteUrl(guestRoomId);
     await navigator.clipboard.writeText(url).catch(() => {});
     setInviteCopied(true);
     setTimeout(() => setInviteCopied(false), 2500);
+  };
+
+  /** Add a connected guest camera to the on-air scene as a source. */
+  const addGuestToScene = (guest: GuestConnection) => {
+    if (!activeScene) {
+      setMobileTip('Select a scene first, then add the guest.');
+      return;
+    }
+    const added = sceneLibrary.addSourceToScene(activeScene.id, {
+      type: 'guest',
+      deviceId: guestSourceId(guest.id),
+      name: guest.displayName,
+    });
+    if (added) setMobileTip(`${guest.displayName} added to ${activeScene.name}`);
+  };
+
+  /** Ask a guest's phone to flip/mute — honored only if the guest permits it. */
+  const sendGuestControl = (guestId: string, action: GuestControlAction) => {
+    guestServiceRef.current?.sendGuestControl(guestId, action);
   };
 
   // ── scream handler ─────────────────────────────────────────────────────────
@@ -881,9 +1003,7 @@ const App: FC = () => {
     if (appState.isStreaming) {
       await rtmpSenderRef.current?.disconnect();
       setBroadcastHealth(null);
-      try {
-        sessionStorage.removeItem('chatscream:lastBroadcastSession');
-      } catch {}
+      clearResumeSession();
       setResumeSessionId(null);
       setAppState((prev) => ({ ...prev, isStreaming: false, streamDuration: 0 }));
     } else {
@@ -928,9 +1048,7 @@ const App: FC = () => {
         await ensureSender().connect(outputStream, destinations);
         const sessionId = rtmpSenderRef.current?.getSessionId();
         if (sessionId) {
-          try {
-            sessionStorage.setItem('chatscream:lastBroadcastSession', sessionId);
-          } catch {}
+          saveResumeSession(sessionId);
           setResumeSessionId(sessionId);
         }
         setAppState((prev) => ({ ...prev, isStreaming: true }));
@@ -966,9 +1084,7 @@ const App: FC = () => {
       console.error(err);
       const message = err instanceof Error ? err.message : 'Failed to reconnect';
       alert(`Reconnect failed: ${message}\n\nThe session may have ended — press GO LIVE to start a new broadcast.`);
-      try {
-        sessionStorage.removeItem('chatscream:lastBroadcastSession');
-      } catch {}
+      clearResumeSession();
       setResumeSessionId(null);
     } finally {
       broadcastStartingRef.current = false;
@@ -1011,6 +1127,16 @@ const App: FC = () => {
     }
     return () => clearInterval(interval);
   }, [appState.isStreaming, appState.isRecording]);
+
+  // ── PWA: broadcast-live reporting + screen wake lock ─────────────────
+  // Reports live state to services/pwa.ts so a service-worker update can
+  // never apply mid-broadcast, and keeps the screen awake while live or
+  // recording (no-op on browsers without the Wake Lock API).
+  useEffect(() => {
+    setBroadcastLive(appState.isStreaming);
+  }, [appState.isStreaming]);
+
+  useWakeLock(appState.isStreaming || appState.isRecording);
 
   // Bridge auto-captions into transcript
   useEffect(() => {
@@ -1503,7 +1629,7 @@ const App: FC = () => {
           </button>
         )}
         <button
-          onClick={() => setShowGuestInvite((v) => !v)}
+          onClick={() => (showGuestInvite ? setShowGuestInvite(false) : void openGuestInvite())}
           className={`p-2 rounded-full ${guestConnections.length > 0 ? 'bg-green-600' : 'bg-gray-800 text-gray-400'}`}
           title="Invite Guest Camera"
         >
@@ -1532,6 +1658,11 @@ const App: FC = () => {
         layout={layout}
         cameraStream={cameraStream}
         screenStream={screenStream}
+        guestStreams={guestConnections.map((g) => ({
+          id: g.id,
+          stream: g.stream,
+          displayName: g.displayName,
+        }))}
         activeMediaUrl={activeImageUrl}
         activeVideoUrl={activeVideoUrl}
         backgroundUrl={activeBackgroundUrl}
@@ -1659,7 +1790,7 @@ const App: FC = () => {
         )}
 
         <button
-          onClick={() => setShowGuestInvite((v) => !v)}
+          onClick={() => (showGuestInvite ? setShowGuestInvite(false) : void openGuestInvite())}
           className={`p-2 rounded-full ${guestConnections.length > 0 ? 'bg-green-600' : 'bg-gray-800 text-gray-400'}`}
           title="Invite Guest Camera"
         >
@@ -1685,10 +1816,34 @@ const App: FC = () => {
   );
 
   // ── guest invite modal ─────────────────────────────────────────────────────
+  // QR pairing + expiring invite, the waiting room, per-guest connection
+  // quality, remote camera controls and "add to scene" (Phase 2, item 9).
+
+  const qualityBadge = (q?: ConnectionQuality) => {
+    if (!q) return <span className="text-[10px] text-gray-500">measuring…</span>;
+    const color =
+      q.level === 'excellent'
+        ? 'text-green-400'
+        : q.level === 'good'
+          ? 'text-teal-400'
+          : q.level === 'fair'
+            ? 'text-yellow-400'
+            : 'text-red-400';
+    return (
+      <span className={`inline-flex items-center gap-1 text-[10px] font-bold ${color}`} title={q.rttMs !== undefined ? `RTT ${Math.round(q.rttMs)}ms${q.lossRatio !== undefined ? ` · loss ${(q.lossRatio * 100).toFixed(1)}%` : ''}${q.bitrateKbps !== undefined ? ` · ${Math.round(q.bitrateKbps)}kbps` : ''}` : undefined}>
+        <Signal size={11} />
+        {q.level} {q.score}
+      </span>
+    );
+  };
+
+  const inviteExpiresLabel = guestInvite
+    ? `Expires ${new Date(guestInvite.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : null;
 
   const guestInviteModal = showGuestInvite && (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-dark-900 border border-gray-700 rounded-2xl p-6 w-full max-w-sm shadow-2xl">
+      <div className="bg-dark-900 border border-gray-700 rounded-2xl p-6 w-full max-w-md shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-bold text-lg">Invite Guest Camera</h3>
           <button
@@ -1699,28 +1854,141 @@ const App: FC = () => {
           </button>
         </div>
         <p className="text-sm text-gray-400 mb-4">
-          Share this link with your guest. They can join from any browser — no app needed.
+          Scan the code or share the link — the guest joins from any browser,
+          no app needed. The link expires; a new one rotates the QR.
         </p>
+
+        {/* QR pairing code */}
+        {guestInviteQr ? (
+          <div className="flex flex-col items-center gap-2 mb-4">
+            <div className="bg-white rounded-xl p-3">
+              <img src={guestInviteQr} alt="Scan to join as a guest camera" className="w-40 h-40" />
+            </div>
+            <p className="text-xs text-gray-500 flex items-center gap-1">
+              <QrCode size={12} /> {inviteExpiresLabel}
+              <button
+                onClick={() => void refreshGuestInvite()}
+                className="ml-2 inline-flex items-center gap-1 text-gray-400 hover:text-white"
+                title="Rotate to a fresh invite link"
+              >
+                <RefreshCw size={11} /> New link
+              </button>
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-yellow-400 mb-4">
+            {guestInviteError ?? 'Creating your invite…'}
+          </p>
+        )}
+
         <div className="flex gap-2 mb-4">
           <input
             readOnly
-            value={generateGuestInviteUrl(guestRoomId)}
+            value={guestInvite?.inviteUrl ?? generateGuestInviteUrl(guestRoomId)}
             className="flex-1 bg-dark-950 border border-gray-700 rounded-lg px-3 py-2 text-xs font-mono text-gray-300 truncate"
           />
           <button
             onClick={copyGuestInvite}
             className="p-2 rounded-lg bg-brand-500 hover:bg-brand-600 text-white shrink-0"
+            title="Copy invite link"
           >
             {inviteCopied ? <Check size={16} /> : <Copy size={16} />}
           </button>
         </div>
+        {guestInviteError && (
+          <p className="text-xs text-yellow-400 mb-4">
+            Expiring invites are unavailable ({guestInviteError}) — the link above is a
+            legacy unexpiring room link. Sign in and retry for a time-boxed invite.
+          </p>
+        )}
+
+        {/* Waiting room — guests join here until the director admits them */}
+        {waitingGuests.length > 0 && (
+          <div className="space-y-2 mb-4">
+            <p className="text-xs text-gray-500 uppercase tracking-wide">Waiting room</p>
+            {waitingGuests.map((g) => (
+              <div key={g.id} className="flex items-center gap-2 text-sm bg-dark-950 border border-yellow-700/50 rounded-lg px-3 py-2">
+                <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse shrink-0" />
+                <span className="text-gray-200 flex-1 truncate">{g.displayName}</span>
+                <button
+                  onClick={() => {
+                    guestServiceRef.current?.admitGuest(g.id);
+                    setWaitingGuests((prev) => prev.filter((w) => w.id !== g.id));
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-green-600 hover:bg-green-500 text-xs font-bold"
+                >
+                  <UserCheck size={13} /> Admit
+                </button>
+                <button
+                  onClick={() => {
+                    guestServiceRef.current?.denyGuest(g.id);
+                    setWaitingGuests((prev) => prev.filter((w) => w.id !== g.id));
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 text-xs font-bold"
+                >
+                  <UserX size={13} /> Deny
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Connected guests — quality, scene, remote controls */}
         {guestConnections.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs text-gray-500 uppercase tracking-wide">Connected Guests</p>
             {guestConnections.map((g) => (
-              <div key={g.id} className="flex items-center gap-2 text-sm">
-                <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-                <span className="text-gray-300">{g.displayName}</span>
+              <div key={g.id} className="bg-dark-950 border border-gray-700 rounded-lg px-3 py-2">
+                <div className="flex items-center gap-2 text-sm">
+                  <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse shrink-0" />
+                  <span className="text-gray-200 flex-1 truncate">{g.displayName}</span>
+                  {qualityBadge(guestQuality[g.id])}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <button
+                    onClick={() => addGuestToScene(g)}
+                    className="px-2 py-1 rounded bg-brand-500 hover:bg-brand-600 text-[11px] font-bold"
+                    title="Add this camera to the on-air scene as a source"
+                  >
+                    Add to scene
+                  </button>
+                  <button
+                    onClick={() => sendGuestControl(g.id, 'flip-camera')}
+                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
+                    title="Ask the guest's phone to flip cameras (only if they allow remote control)"
+                  >
+                    <FlipHorizontal2 size={13} />
+                  </button>
+                  <button
+                    onClick={() => {
+                      const next = !(guestRemoteMicMuted[g.id] ?? false);
+                      setGuestRemoteMicMuted((prev) => ({ ...prev, [g.id]: next }));
+                      sendGuestControl(g.id, next ? 'mute-mic' : 'unmute-mic');
+                    }}
+                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
+                    title={guestRemoteMicMuted[g.id] ? 'Ask the guest to unmute their mic' : 'Ask the guest to mute their mic'}
+                  >
+                    {guestRemoteMicMuted[g.id] ? <MicOff size={13} /> : <Mic size={13} />}
+                  </button>
+                  <button
+                    onClick={() => {
+                      const next = !(guestRemoteCamOff[g.id] ?? false);
+                      setGuestRemoteCamOff((prev) => ({ ...prev, [g.id]: next }));
+                      sendGuestControl(g.id, next ? 'mute-camera' : 'unmute-camera');
+                    }}
+                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
+                    title={guestRemoteCamOff[g.id] ? 'Ask the guest to turn their camera back on' : 'Ask the guest to turn their camera off'}
+                  >
+                    {guestRemoteCamOff[g.id] ? <VideoOff size={13} /> : <Video size={13} />}
+                  </button>
+                  <button
+                    onClick={() => guestServiceRef.current?.kickGuest(g.id)}
+                    className="p-1.5 rounded bg-red-900/60 hover:bg-red-800 text-red-300"
+                    title="Remove this guest from the stream"
+                  >
+                    <PhoneOff size={13} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -2122,7 +2390,7 @@ const App: FC = () => {
 
                 {/* Guest Camera */}
                 <button
-                  onClick={() => setShowGuestInvite(true)}
+                  onClick={() => void openGuestInvite()}
                   className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border text-xs font-semibold transition-colors ${guestConnections.length > 0 ? 'bg-green-600/20 border-green-500 text-green-400' : 'border-gray-700 text-gray-400'}`}
                 >
                   <Users size={16} />
@@ -2205,6 +2473,17 @@ const App: FC = () => {
                 id: g.id,
                 name: g.displayName,
                 level: guestLevels[`guest:${g.id}`] ?? 0,
+                muted: guestMuted[g.id] ?? false,
+                onMuteToggle: () => {
+                  const next = !(guestMuted[g.id] ?? false);
+                  setGuestMuted((prev) => ({ ...prev, [g.id]: next }));
+                  setGuestChannelMuted(g.id, next);
+                },
+                volume: guestVolumes[g.id] ?? 0.8,
+                onVolumeChange: (v) => {
+                  setGuestVolumes((prev) => ({ ...prev, [g.id]: v }));
+                  setGuestChannelVolume(g.id, v);
+                },
               }))}
               audienceMonitorEnabled={audienceMonitorEnabled}
               onAudienceMonitorToggle={toggleAudienceMonitor}
@@ -2362,6 +2641,14 @@ const App: FC = () => {
             </button>
           )}
           <button
+            onClick={() => director.setEnabled(true)}
+            className="px-3 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm bg-gray-800 hover:bg-gray-700 border border-gray-600 transition-all"
+            title="Director Mode — phone switcher surface (scenes, preview/program, meters, production lock)"
+          >
+            <Clapperboard size={16} />
+            {!isMobile && 'Director'}
+          </button>
+          <button
             onClick={handleBroadcast}
             disabled={isBroadcastStarting}
             className={`px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm transition-all disabled:opacity-50 ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
@@ -2424,8 +2711,39 @@ const App: FC = () => {
 
       <AuthStatusBanner />
 
-      {/* ── main body ── */}
-      <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
+      {/* ── main body: Director Mode replaces the whole studio surface ── */}
+      {director.enabled ? (
+        <DirectorMode
+          scenes={sceneLibrary.scenes}
+          activeScene={activeScene}
+          programLayout={layout}
+          cameraStream={cameraStream}
+          screenStream={screenStream}
+          activeMediaUrl={activeImageUrl}
+          activeVideoUrl={activeVideoUrl}
+          backgroundUrl={activeBackgroundUrl}
+          videoVolume={videoVolume}
+          branding={branding}
+          showWatermark={userProfile?.subscription?.plan === 'free'}
+          activeScream={activeScream}
+          nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
+          onTake={handleMultiviewTake}
+          programCanvasRef={canvasRef}
+          graphics={graphicsState}
+          mirrorCamera={isMirrored}
+          levels={levels}
+          isMicMuted={isMicMuted}
+          onToggleMic={() => setIsMicMuted((m) => !m)}
+          isStreaming={appState.isStreaming}
+          streamDuration={appState.streamDuration}
+          onSaveClip={saveClip}
+          onAddMarker={() => evidenceMarkers.addMarker()}
+          onExit={() => director.setEnabled(false)}
+          director={director}
+        />
+      ) : (
+        <>
+          <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
         {/* Desktop: left sidebar nav */}
         {!isMobile && (
           <nav className="w-16 bg-dark-900 border-r border-gray-800 flex flex-col items-center py-6 gap-6">
@@ -2602,6 +2920,8 @@ const App: FC = () => {
             </button>
           ))}
         </nav>
+      )}
+        </>
       )}
 
       <ChatStream

@@ -172,3 +172,50 @@ describe('buildContentLayers — legacy layouts', () => {
     expect(layers[0]).toMatchObject({ x: 1280 - 320 - 30, y: 720 - 180 - 30, width: 320, height: 180 });
   });
 });
+
+describe('buildContentLayers — guest cameras (Phase 2, item 9)', () => {
+  const guestSource = {
+    id: 'src-g1',
+    type: 'guest' as const,
+    deviceId: 'guest:g1',
+    name: 'Phone — Guest',
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 720,
+    zIndex: 1,
+    opacity: 1,
+    isVisible: true,
+  };
+
+  it('draws a connected guest camera as a cover-fit camera layer', () => {
+    const element = document.createElement('video');
+    const layers = buildContentLayers(
+      baseInputs({
+        scene: sceneWith([guestSource]),
+        resolveGuest: (source) => (source.deviceId === 'guest:g1' ? element : null),
+      }),
+      1280,
+      720,
+    );
+    expect(layers).toHaveLength(1);
+    expect(layers[0]).toMatchObject({ id: 'src-g1', kind: 'camera', element, cover: true });
+  });
+
+  it('drops the guest layer when the guest is disconnected (no element)', () => {
+    const layers = buildContentLayers(
+      baseInputs({
+        scene: sceneWith([guestSource]),
+        resolveGuest: () => null,
+      }),
+      1280,
+      720,
+    );
+    expect(layers).toHaveLength(0);
+  });
+
+  it('drops the guest layer when no resolver is wired', () => {
+    const layers = buildContentLayers(baseInputs({ scene: sceneWith([guestSource]) }), 1280, 720);
+    expect(layers).toHaveLength(0);
+  });
+});

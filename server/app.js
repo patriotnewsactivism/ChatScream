@@ -59,6 +59,13 @@ import {
   issuePasswordResetToken,
 } from './auth/passwordReset.js';
 import {
+  DEFAULT_GUEST_INVITE_TTL_MS,
+  MAX_GUEST_INVITE_TTL_MS,
+  mintGuestInviteToken,
+  verifyGuestInviteToken,
+} from './services/guestInvites.js';
+import { getIceServers } from './services/rtcConfig.js';
+import {
   analyzeStreamContentWithAi,
   generateChatResponseWithAi,
   generateFreeformContent,
@@ -1380,6 +1387,60 @@ app.get('/api/ready', (_req, res) => {
     managedIdentityRequired: managedRequired,
   });
 });
+
+// ── Guest cameras (Phase 2, item 9) ──────────────────────────────────────
+// Expiring, HMAC-signed invite tokens + server-issued ICE servers (STUN +
+// TURN when the operator configured one). The signaling itself stays on
+// /ws/signal/:roomId in server/index.js — these routes only mint/verify
+// invites and hand out ICE config.
+app.post(
+  '/api/guests/invites',
+  rateLimiter(60),
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const roomId = String(req.body?.roomId || '').trim();
+    if (!roomId || roomId.length > 64) {
+      res.status(400).json({ message: 'A roomId is required.' });
+      return;
+    }
+    const requestedTtl = Number(req.body?.ttlMs) || DEFAULT_GUEST_INVITE_TTL_MS;
+    const ttlMs = Math.min(Math.max(requestedTtl, 60 * 1000), MAX_GUEST_INVITE_TTL_MS);
+    const { token, expiresAt } = mintGuestInviteToken(roomId, { ttlMs });
+    const base =
+      String(process.env.APP_BASE_URL || '').trim().replace(/\/$/, '') ||
+      `${req.protocol}://${req.get('host')}`;
+    res.status(201).json({
+      token,
+      roomId,
+      expiresAt,
+      inviteUrl: `${base}/guest/${encodeURIComponent(roomId)}?invite=${encodeURIComponent(token)}`,
+    });
+  }),
+);
+
+app.get(
+  '/api/guests/invites/:token',
+  rateLimiter(120),
+  asyncHandler(async (req, res) => {
+    const result = verifyGuestInviteToken(req.params.token || '');
+    if (!result.valid) {
+      res
+        .status(result.reason === 'expired' ? 410 : 400)
+        .json({ valid: false, reason: result.reason });
+      return;
+    }
+    res.json({ valid: true, roomId: result.roomId, expiresAt: result.expiresAt });
+  }),
+);
+
+app.get(
+  '/api/rtc/ice-servers',
+  rateLimiter(120),
+  asyncHandler(async (_req, res) => {
+    const { iceServers, turnConfigured } = getIceServers();
+    res.json({ iceServers, turnConfigured });
+  }),
+);
 
 app.post(
   '/api/auth/signup',

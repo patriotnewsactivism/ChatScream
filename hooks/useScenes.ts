@@ -162,6 +162,20 @@ export interface UseScenesResult {
   /** Switch the on-air scene. Returns false when the id is unknown. */
   switchScene: (id: string) => boolean;
   setSceneTransition: (id: string, transition: SceneTransition) => void;
+  /**
+   * Add a source to a scene (Phase 2, item 9: guest cameras become
+   * selectable scene sources). Returns the added source, or the existing
+   * one when the scene already has a source bound to the same deviceId
+   * (re-adding a connected guest is a no-op, not a duplicate). Returns
+   * null when the scene id is unknown.
+   */
+  addSourceToScene: (
+    sceneId: string,
+    source: Omit<SceneSource, 'id' | 'x' | 'y' | 'width' | 'height' | 'zIndex' | 'opacity' | 'isVisible'> &
+      Partial<Pick<SceneSource, 'x' | 'y' | 'width' | 'height' | 'zIndex' | 'opacity' | 'isVisible'>>,
+  ) => SceneSource | null;
+  /** Remove a source from a scene. Returns false when scene/source unknown. */
+  removeSourceFromScene: (sceneId: string, sourceId: string) => boolean;
   /** Replace the whole library (used when applying a saved project). */
   loadScenes: (scenes: Scene[], activeSceneId?: string | null) => void;
   undo: () => void;
@@ -397,6 +411,64 @@ export const useScenes = (): UseScenesResult => {
     [applyLayout],
   );
 
+  const addSourceToScene = useCallback(
+    (
+      sceneId: string,
+      source: Omit<SceneSource, 'id' | 'x' | 'y' | 'width' | 'height' | 'zIndex' | 'opacity' | 'isVisible'> &
+        Partial<Pick<SceneSource, 'x' | 'y' | 'width' | 'height' | 'zIndex' | 'opacity' | 'isVisible'>>,
+    ): SceneSource | null => {
+      const scenes = scenesRef.current;
+      const scene = scenes.find((s) => s.id === sceneId);
+      if (!scene) return null;
+      // A source already bound to this device (same guest reconnecting) is
+      // re-selected, not duplicated.
+      if (source.deviceId) {
+        const existing = scene.sources.find((s) => s.deviceId === source.deviceId);
+        if (existing) return existing;
+      }
+      const maxZ = scene.sources.reduce((m, s) => Math.max(m, s.zIndex), 0);
+      const added: SceneSource = {
+        id: `src_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        x: 0,
+        y: 0,
+        width: CANVAS_W,
+        height: CANVAS_H,
+        zIndex: maxZ + 1,
+        opacity: 1,
+        isVisible: true,
+        ...source,
+      };
+      applyLayout(
+        scenes.map((s) =>
+          s.id === sceneId
+            ? { ...s, sources: [...s.sources, added], updatedAt: nowIso() }
+            : s,
+        ),
+        activeIdRef.current,
+      );
+      return added;
+    },
+    [applyLayout],
+  );
+
+  const removeSourceFromScene = useCallback(
+    (sceneId: string, sourceId: string): boolean => {
+      const scenes = scenesRef.current;
+      const scene = scenes.find((s) => s.id === sceneId);
+      if (!scene || !scene.sources.some((s) => s.id === sourceId)) return false;
+      applyLayout(
+        scenes.map((s) =>
+          s.id === sceneId
+            ? { ...s, sources: s.sources.filter((src) => src.id !== sourceId), updatedAt: nowIso() }
+            : s,
+        ),
+        activeIdRef.current,
+      );
+      return true;
+    },
+    [applyLayout],
+  );
+
   const undo = useCallback(() => {
     const last = pastRef.current[pastRef.current.length - 1];
     if (!last) return;
@@ -441,6 +513,8 @@ export const useScenes = (): UseScenesResult => {
       setActiveScene,
       switchScene,
       setSceneTransition,
+      addSourceToScene,
+      removeSourceFromScene,
       loadScenes,
       undo,
       redo,
@@ -463,6 +537,8 @@ export const useScenes = (): UseScenesResult => {
       setActiveScene,
       switchScene,
       setSceneTransition,
+      addSourceToScene,
+      removeSourceFromScene,
       loadScenes,
       undo,
       redo,

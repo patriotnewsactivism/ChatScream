@@ -7,7 +7,7 @@
  * (transition progress, ticker position) itself.
  */
 
-import type { BrandingSettings, LayoutMode, Scene } from '../../types';
+import type { BrandingSettings, LayoutMode, Scene, SceneSource } from '../../types';
 import type { ScreamAlert } from '../chatScreamer';
 import type { GraphicsState } from '../../components/GraphicsOverlay';
 
@@ -44,6 +44,12 @@ export interface FrameState {
   resolveImage: (url: string | undefined) => HTMLImageElement | null;
   /** Resolve a cached video element for a URL (asset cache). */
   resolveVideo: (url: string | undefined) => HTMLVideoElement | null;
+  /**
+   * Resolve the live video element for a guest-camera scene source, by the
+   * source's deviceId (`guest:<guestId>`). Optional — scenes without guest
+   * sources never call it.
+   */
+  resolveGuest?: (source: SceneSource) => HTMLVideoElement | null;
 }
 
 /** Mutable render-owned state that persists across frames. */

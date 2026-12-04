@@ -61,6 +61,12 @@ export interface LayerInputs {
   resolveImage: (url: string | undefined) => HTMLImageElement | null;
   /** Resolve a cached video element for a URL (asset cache). */
   resolveVideo: (url: string | undefined) => HTMLVideoElement | null;
+  /**
+   * Resolve the live video element for a guest-camera source, by the
+   * source's deviceId (`guest:<guestId>` — see services/sourceRegistry.ts).
+   * Null when the guest is not connected; the layer is then dropped.
+   */
+  resolveGuest?: (source: SceneSource) => HTMLVideoElement | null;
   mirrorCamera: boolean;
 }
 
@@ -122,8 +128,15 @@ function sourceToLayer(
         text: source.name ?? 'Scene Text',
         fontSize: source.height,
       };
+    case 'guest': {
+      // A guest camera draws like a camera: cover-fit, live element.
+      // No element (guest disconnected) means no layer for this frame.
+      const element = inputs.resolveGuest?.(source) ?? null;
+      if (!element) return null;
+      return { ...base, kind: 'camera', element, cover: true };
+    }
     default:
-      // audio / browser / guest sources have no canvas drawable yet.
+      // audio / browser sources have no canvas drawable yet.
       return null;
   }
 }

@@ -7,6 +7,9 @@ export interface GuestMixerChannel {
   level: number;
   muted?: boolean;
   onMuteToggle?: () => void;
+  /** Per-guest fader, 0–1 (Phase 2, item 9). */
+  volume?: number;
+  onVolumeChange?: (volume: number) => void;
 }
 
 interface AudioMixerProps {
@@ -335,6 +338,24 @@ const AudioMixer: FC<AudioMixerProps> = ({
                   )}
                 </div>
                 <LevelMeter level={g.muted ? 0 : g.level} color="bg-gradient-to-r from-teal-500 to-teal-400" />
+                {g.onVolumeChange && (
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="text-[10px] text-gray-500 font-semibold">VOL</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={g.volume ?? 0.8}
+                      onChange={(e) => g.onVolumeChange?.(Number(e.target.value))}
+                      className="flex-1 h-1 accent-teal-400"
+                      aria-label={`${g.name} volume`}
+                    />
+                    <span className="text-[10px] text-gray-500 w-7 text-right">
+                      {Math.round((g.volume ?? 0.8) * 100)}%
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           ))}

@@ -27,10 +27,20 @@ import type { OutputProfileId } from '../services/compositor/profiles';
 
 export type CanvasResolution = OutputProfileId;
 
+/** One connected guest camera, bound to a live element by the compositor. */
+export interface GuestVideoInput {
+  id: string;
+  stream: MediaStream;
+  displayName?: string;
+}
+
 interface CanvasCompositorProps {
   layout: LayoutMode;
   cameraStream: MediaStream | null;
   screenStream: MediaStream | null;
+  /** Connected guest cameras (Phase 2, item 9) — each becomes a drawable
+   * element so a scene source of type 'guest' can show it. */
+  guestStreams?: GuestVideoInput[];
   activeMediaUrl: string | null; // Overlay Image (legacy/compat)
   activeVideoUrl: string | null; // Main Video File (legacy/compat)
   backgroundUrl: string | null; // Custom Template Background
@@ -77,6 +87,7 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     layout,
     cameraStream,
     screenStream,
+    guestStreams = [],
     activeMediaUrl,
     activeVideoUrl,
     backgroundUrl,
@@ -98,6 +109,10 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
   const camVideoRef = useRef<HTMLVideoElement>(document.createElement('video'));
   const screenVideoRef = useRef<HTMLVideoElement>(document.createElement('video'));
   const mediaVideoRef = useRef<HTMLVideoElement>(document.createElement('video'));
+  /** One persistent <video> sink per connected guest camera, keyed by
+   * guest id. Elements are created once per guest and never recreated by
+   * scene switches — the same rule as the camera/screen elements above. */
+  const guestVideoRefs = useRef(new Map<string, HTMLVideoElement>());
   const lastSceneIdRef = useRef<string | null>(null);
   const propsRef = useRef(props);
 
@@ -188,6 +203,34 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     }
   }, [screenStream]);
 
+  // Guest cameras: one persistent element per guest id, bound to that
+  // guest's stream. Elements for guests who left are dropped (their
+  // streams are already ended by the peer connection closing).
+  useEffect(() => {
+    const elements = guestVideoRefs.current;
+    const liveIds = new Set(guestStreams.map((g) => g.id));
+    for (const [id, el] of [...elements.entries()]) {
+      if (!liveIds.has(id)) {
+        el.srcObject = null;
+        elements.delete(id);
+      }
+    }
+    for (const guest of guestStreams) {
+      let el = elements.get(guest.id);
+      if (!el) {
+        el = document.createElement('video');
+        el.autoplay = true;
+        el.muted = true;
+        el.playsInline = true;
+        elements.set(guest.id, el);
+      }
+      if (el.srcObject !== guest.stream) {
+        el.srcObject = guest.stream;
+        el.play().catch((e) => console.debug('Guest play suppressed', e));
+      }
+    }
+  }, [guestStreams]);
+
   useEffect(() => {
     const vid = mediaVideoRef.current;
     if (activeVideoUrl) {
@@ -254,6 +297,11 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
       },
       resolveImage: (url) => cache.getImage(url),
       resolveVideo: (url) => cache.getVideo(url),
+      resolveGuest: (source) => {
+        const deviceId = source.deviceId ?? '';
+        const guestId = deviceId.startsWith('guest:') ? deviceId.slice('guest:'.length) : deviceId;
+        return guestVideoRefs.current.get(guestId) ?? null;
+      },
     };
     renderer.setFrameState(frameState);
   }, [
@@ -267,6 +315,7 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     activeMediaUrl,
     backgroundUrl,
     screenStream,
+    guestStreams,
     props.showWatermark,
   ]);
 
