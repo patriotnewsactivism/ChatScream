@@ -56,8 +56,16 @@ export interface MediaAsset {
 export interface SceneSource {
   id: string;
   assetId?: string;
-  type: 'camera' | 'screen' | 'image' | 'video' | 'text';
+  type: 'camera' | 'screen' | 'image' | 'video' | 'text' | 'audio' | 'browser' | 'guest';
   url?: string;
+  /** Display name shown in the source list. Defaults to the type when unset. */
+  name?: string;
+  /**
+   * Persistent registry id of the capture device / media this source is bound
+   * to (see services/sourceRegistry.ts). Camera and microphone sources use
+   * `camera:<deviceId>` / `mic:<deviceId>` so a reload rebinds the same device.
+   */
+  deviceId?: string;
   x: number;
   y: number;
   width: number;
@@ -65,12 +73,79 @@ export interface SceneSource {
   zIndex: number;
   opacity: number;
   isVisible: boolean;
+  /** Per-source audio level, 0 to 1. Only meaningful for audio/video/screen. */
+  volume?: number;
+  isMuted?: boolean;
+  /** Clockwise rotation in degrees. */
+  rotation?: number;
+  /** Crop insets in source pixels. */
+  crop?: { top: number; bottom: number; left: number; right: number };
+}
+
+export interface SceneTransition {
+  /**
+   * `dissolve` is accepted as an alias of `fade` (the docx's name for the
+   * cross-fade); the renderer normalizes it — see
+   * services/compositor/transitions.ts.
+   */
+  type: 'cut' | 'fade' | 'dissolve' | 'slide' | 'wipe' | 'zoom';
+  /** Milliseconds; 0 means an instant cut regardless of type. */
+  duration: number;
+  easing: 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 }
 
 export interface Scene {
   id: string;
   name: string;
+  description?: string;
   sources: SceneSource[];
+  /** How the compositor moves to this scene. Defaults to a 400ms fade. */
+  transition?: SceneTransition;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/**
+ * One entry in the centralized source registry (services/sourceRegistry.ts).
+ * Metadata is persisted so every source keeps a stable identifier across
+ * reloads; live MediaStream objects are in-memory only and never stored.
+ */
+export type SourceKind =
+  | 'camera'
+  | 'microphone'
+  | 'screen'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'browser'
+  | 'guest';
+
+export interface SourceRegistryEntry {
+  id: string;
+  kind: SourceKind;
+  name: string;
+  /** Camera / microphone deviceId this entry is bound to, when applicable. */
+  deviceId?: string;
+  /** Media file, browser-source or remote-guest URL, when applicable. */
+  url?: string;
+  volume?: number;
+  isMuted?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A named production project: a reusable snapshot of a whole scene
+ * collection plus which scene was live. Stored locally (see
+ * hooks/useSceneProjects.ts); there is no account-sync endpoint yet.
+ */
+export interface ProductionProject {
+  id: string;
+  name: string;
+  scenes: Scene[];
+  activeSceneId: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface BrandingSettings {

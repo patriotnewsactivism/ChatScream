@@ -1,18 +1,46 @@
 import { FC, ReactNode, useEffect, useState } from 'react';
-import { Headphones, Mic, MicOff, Music, Film, Volume2, VolumeX } from 'lucide-react';
+import { Headphones, Mic, MicOff, Music, Film, Volume2, VolumeX, Monitor } from 'lucide-react';
+
+export interface GuestMixerChannel {
+  id: string;
+  name: string;
+  level: number;
+  muted?: boolean;
+  onMuteToggle?: () => void;
+}
 
 interface AudioMixerProps {
   micVolume: number;
   musicVolume: number;
   videoVolume: number;
+  screenVolume?: number;
   onMicVolumeChange: (val: number) => void;
   onMusicVolumeChange: (val: number) => void;
   onVideoVolumeChange: (val: number) => void;
+  onScreenVolumeChange?: (val: number) => void;
   micLevel?: number;
   musicLevel?: number;
   videoLevel?: number;
+  screenLevel?: number;
+  masterLevel?: number;
+  sceneVideoLevel?: number;
   isMicMuted?: boolean;
   onMicMuteToggle?: () => void;
+  musicMuted?: boolean;
+  onMusicMuteToggle?: () => void;
+  videoMuted?: boolean;
+  onVideoMuteToggle?: () => void;
+  screenMuted?: boolean;
+  onScreenMuteToggle?: () => void;
+  musicSolo?: boolean;
+  onMusicSoloToggle?: () => void;
+  videoSolo?: boolean;
+  onVideoSoloToggle?: () => void;
+  screenSolo?: boolean;
+  onScreenSoloToggle?: () => void;
+  duckingEnabled?: boolean;
+  onDuckingToggle?: () => void;
+  guestChannels?: GuestMixerChannel[];
   audienceMonitorEnabled?: boolean;
   onAudienceMonitorToggle?: () => void;
 }
@@ -31,14 +59,34 @@ const AudioMixer: FC<AudioMixerProps> = ({
   micVolume,
   musicVolume,
   videoVolume,
+  screenVolume = 0.8,
   onMicVolumeChange,
   onMusicVolumeChange,
   onVideoVolumeChange,
+  onScreenVolumeChange,
   micLevel = 0,
   musicLevel = 0,
   videoLevel = 0,
+  screenLevel = 0,
+  masterLevel = 0,
+  sceneVideoLevel = 0,
   isMicMuted = false,
   onMicMuteToggle,
+  musicMuted = false,
+  onMusicMuteToggle,
+  videoMuted = false,
+  onVideoMuteToggle,
+  screenMuted = false,
+  onScreenMuteToggle,
+  musicSolo = false,
+  onMusicSoloToggle,
+  videoSolo = false,
+  onVideoSoloToggle,
+  screenSolo = false,
+  onScreenSoloToggle,
+  duckingEnabled = true,
+  onDuckingToggle,
+  guestChannels = [],
   audienceMonitorEnabled,
   onAudienceMonitorToggle,
 }) => {
@@ -57,7 +105,7 @@ const AudioMixer: FC<AudioMixerProps> = ({
 
   const effectiveMonitorEnabled = audienceMonitorEnabled ?? globalMonitorEnabled;
   const toggleMonitor = onAudienceMonitorToggle || (() => {
-    void window.__chatscreamToggleAudienceMonitor?.();
+    window.__chatscreamToggleAudienceMonitor?.();
   });
 
   const renderSlider = (
@@ -71,6 +119,8 @@ const AudioMixer: FC<AudioMixerProps> = ({
     level: number,
     isMuted?: boolean,
     onMuteToggle?: () => void,
+    isSolo?: boolean,
+    onSoloToggle?: () => void,
   ) => (
     <div className="flex items-center gap-3 mb-4 last:mb-0">
       {onMuteToggle ? (
@@ -83,7 +133,7 @@ const AudioMixer: FC<AudioMixerProps> = ({
                 ? 'bg-gray-700 text-gray-400'
                 : `${colorClass} hover:opacity-80`
           }`}
-          title={isMuted ? 'Turn audience microphone on' : 'Mute audience microphone'}
+          title={isMuted ? `Turn ${label} on` : `Mute ${label}`}
         >
           {isMuted ? mutedIcon : value === 0 ? <VolumeX size={16} /> : icon}
         </button>
@@ -95,8 +145,29 @@ const AudioMixer: FC<AudioMixerProps> = ({
 
       <div className="flex-1">
         <div className="flex justify-between text-xs text-gray-400 mb-1 font-semibold">
-          <span className={isMuted ? 'text-red-400' : ''}>{label}{isMuted ? ' (Muted)' : ''}</span>
-          <span>{Math.round(value * 100)}%</span>
+          <span className={isMuted ? 'text-red-400' : ''}>
+            {label}
+            {isMuted ? ' (Muted)' : ''}
+            {isSolo ? ' (Solo)' : ''}
+          </span>
+          <span className="flex items-center gap-2">
+            {onSoloToggle && (
+              <button
+                type="button"
+                onClick={onSoloToggle}
+                aria-pressed={isSolo}
+                title={isSolo ? `Unsolo ${label}` : `Solo ${label} (silences other channels)`}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide transition-all ${
+                  isSolo
+                    ? 'bg-yellow-500 text-black'
+                    : 'bg-gray-700 text-gray-400 hover:bg-gray-600 hover:text-gray-200'
+                }`}
+              >
+                SOLO
+              </button>
+            )}
+            <span>{Math.round(value * 100)}%</span>
+          </span>
         </div>
         <input
           type="range"
@@ -115,7 +186,7 @@ const AudioMixer: FC<AudioMixerProps> = ({
     </div>
   );
 
-  const programAudioActive = musicLevel > 0.01 || videoLevel > 0.01;
+  const programAudioActive = musicLevel > 0.01 || videoLevel > 0.01 || screenLevel > 0.01;
 
   return (
     <div className="bg-dark-800 p-4 rounded-lg border border-gray-700 w-72 shadow-xl">
@@ -159,6 +230,23 @@ const AudioMixer: FC<AudioMixerProps> = ({
         <span className="text-xs tracking-wider">{effectiveMonitorEnabled ? 'HEARING MIX' : 'OFF'}</span>
       </button>
 
+      {onDuckingToggle && (
+        <button
+          type="button"
+          onClick={onDuckingToggle}
+          className={`w-full mb-3 rounded-xl border px-4 py-2.5 flex items-center justify-between font-bold text-xs transition-all ${
+            duckingEnabled
+              ? 'bg-indigo-950/50 border-indigo-500/60 text-indigo-200'
+              : 'bg-gray-900 border-gray-700 text-gray-400 hover:border-indigo-500/50'
+          }`}
+          aria-pressed={duckingEnabled}
+          title="While you speak, music, video and screen audio automatically duck to 20% so your voice stays on top."
+        >
+          <span>Music Ducking</span>
+          <span className="tracking-wider">{duckingEnabled ? 'ON' : 'OFF'}</span>
+        </button>
+      )}
+
       <p className="text-[11px] leading-4 text-gray-400 mb-4">
         {effectiveMonitorEnabled
           ? 'You are hearing the outgoing audience mix before internet/platform delay. Use headphones to avoid feedback.'
@@ -188,7 +276,11 @@ const AudioMixer: FC<AudioMixerProps> = ({
         onVideoVolumeChange,
         'bg-blue-500/20 text-blue-500',
         'bg-gradient-to-r from-blue-500 to-blue-400',
-        videoLevel,
+        Math.max(videoLevel, sceneVideoLevel),
+        videoMuted,
+        onVideoMuteToggle,
+        videoSolo,
+        onVideoSoloToggle,
       )}
 
       {renderSlider(
@@ -200,7 +292,62 @@ const AudioMixer: FC<AudioMixerProps> = ({
         'bg-purple-500/20 text-purple-500',
         'bg-gradient-to-r from-purple-500 to-purple-400',
         musicLevel,
+        musicMuted,
+        onMusicMuteToggle,
+        musicSolo,
+        onMusicSoloToggle,
       )}
+
+      {onScreenVolumeChange &&
+        renderSlider(
+          'Screen Share Audio',
+          <Monitor size={16} />,
+          null,
+          screenVolume,
+          onScreenVolumeChange,
+          'bg-orange-500/20 text-orange-400',
+          'bg-gradient-to-r from-orange-500 to-orange-400',
+          screenLevel,
+          screenMuted,
+          onScreenMuteToggle,
+          screenSolo,
+          onScreenSoloToggle,
+        )}
+
+      {guestChannels.length > 0 && (
+        <div className="mt-4 pt-3 border-t border-gray-700">
+          <p className="text-xs font-bold text-gray-400 uppercase mb-2">Guests</p>
+          {guestChannels.map((g) => (
+            <div key={g.id} className="flex items-center gap-3 mb-3 last:mb-0">
+              <div className="flex-1">
+                <div className="flex justify-between text-xs text-gray-400 mb-1 font-semibold">
+                  <span className={g.muted ? 'text-red-400' : ''}>{g.name}</span>
+                  {g.onMuteToggle && (
+                    <button
+                      type="button"
+                      onClick={g.onMuteToggle}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${
+                        g.muted ? 'bg-red-500/20 text-red-400' : 'bg-gray-700 text-gray-400 hover:bg-gray-600'
+                      }`}
+                    >
+                      {g.muted ? 'MUTED' : 'MUTE'}
+                    </button>
+                  )}
+                </div>
+                <LevelMeter level={g.muted ? 0 : g.level} color="bg-gradient-to-r from-teal-500 to-teal-400" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4 pt-3 border-t border-gray-700">
+        <div className="flex justify-between text-xs text-gray-400 mb-1 font-semibold">
+          <span>Master (post-limiter)</span>
+          <span>{Math.round(masterLevel * 100)}%</span>
+        </div>
+        <LevelMeter level={masterLevel} color="bg-gradient-to-r from-red-500 via-yellow-400 to-green-400" />
+      </div>
 
       <div className="mt-4 pt-3 border-t border-gray-700 text-xs flex items-center justify-between">
         <span className="text-gray-500">Audience hears</span>

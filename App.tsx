@@ -15,10 +15,17 @@ import { useMobileLayout } from './hooks/useMobileLayout';
 import { useAutoCaption } from './hooks/useAutoCaption';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useResourceGuard } from './hooks/useResourceGuard';
+import { useStreamQuality } from './hooks/useStreamQuality';
+import {
+  qualityProfileForResolution,
+  type QualityChange,
+  type QualitySignals,
+} from './services/streamQuality';
 import { useLocalRecording } from './hooks/useLocalRecording';
 import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useScenes } from './hooks/useScenes';
+import { sourceRegistry } from './services/sourceRegistry';
 import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
 import ProgramPreview from './components/ProgramPreview';
 import DestinationManager from './components/DestinationManager';
@@ -44,6 +51,8 @@ import type { LegalCitation } from './components/LegalOverlays';
 import PostStreamPanel from './components/PostStreamPanel';
 import StreamScheduler from './components/StreamScheduler';
 import { RTMPSender } from './services/RTMPSender';
+import type { BroadcastStatus } from './services/destinationRouter';
+import { validateProgramStream } from './services/streaming/broadcastValidation';
 import { ClipBuffer } from './services/clipBuffer';
 import {
   GuestHostService,
@@ -127,6 +136,11 @@ const App: FC = () => {
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  // Registry ids of the live camera / screen streams, so stopping them goes
+  // through the source registry (which stops the tracks) instead of raw
+  // mediaDevices calls.
+  const cameraSourceIdRef = useRef<string | null>(null);
+  const screenSourceIdRef = useRef<string | null>(null);
   const [isMirrored, setIsMirrored] = useState(false);
 
   // sidebar / bottom-tab navigation
@@ -162,8 +176,17 @@ const App: FC = () => {
   const [micVolume, setMicVolume] = useState(1.0);
   const [musicVolume, setMusicVolume] = useState(0.3);
   const [videoVolume, setVideoVolume] = useState(0.8);
+  const [screenVolume, setScreenVolume] = useState(0.8);
   const [mediaTab, setMediaTab] = useState<MediaType>('image');
   const [isMicMuted, setIsMicMuted] = useState(false);
+  const [musicMuted, setMusicMuted] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [screenMuted, setScreenMuted] = useState(false);
+  const [musicSolo, setMusicSolo] = useState(false);
+  const [videoSolo, setVideoSolo] = useState(false);
+  const [screenSolo, setScreenSolo] = useState(false);
+  // Music ducking while the mic is speaking (AudioMixerEngine, item 3).
+  const [duckingEnabled, setDuckingEnabled] = useState(true);
 
   // branding
   const [branding, setBranding] = useState<BrandingSettings>({
@@ -189,19 +212,27 @@ const App: FC = () => {
   });
 
   const [destinations, setDestinations] = useState<Destination[]>([]);
-  const [activeScene, setActiveScene] = useState<Scene | null>(null);
+  // Real broadcast health from the relay (live vs connecting vs failed),
+  // never "the connect call succeeded". Updated by RTMPSender.
+  const [broadcastHealth, setBroadcastHealth] = useState<BroadcastStatus | null>(null);
+  // Session id of the last broadcast, kept across a reload so the director
+  // can rejoin a still-live session instead of starting a second broadcast.
+  const [resumeSessionId, setResumeSessionId] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('chatscream:lastBroadcastSession');
+    } catch {
+      return null;
+    }
+  });
+  // In-flight GO LIVE guard: repeated presses share one start, never a
+  // second broadcast (RTMPSender dedups too; this also disables the UI).
+  const broadcastStartingRef = useRef(false);
+  const [isBroadcastStarting, setIsBroadcastStarting] = useState(false);
   const sceneLibrary = useScenes();
-
-  // The live scene is a snapshot, so an edit to its library entry (rename, or a
-  // delete while it is on air) has to be mirrored onto what the canvas renders.
-  useEffect(() => {
-    setActiveScene((current) => {
-      if (!current) return current;
-      const latest = sceneLibrary.scenes.find((s) => s.id === current.id);
-      if (!latest) return null;
-      return latest === current ? current : latest;
-    });
-  }, [sceneLibrary.scenes]);
+  // The live scene is resolved from the library by id inside useScenes, so a
+  // rename, a reorder or a delete while on air is reflected on the canvas
+  // automatically — no snapshot-mirroring effect is needed here.
+  const activeScene = sceneLibrary.activeScene;
   const [liveMessages, setLiveMessages] = useState<AggregatedMessage[]>([]);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
   const commentPreviousLowerThirdRef = useRef<GraphicsState['lowerThird'] | null>(null);
@@ -336,8 +367,65 @@ const App: FC = () => {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunks = useRef<Blob[]>([]);
 
-  // Canvas output resolution
+  // Canvas output resolution (cycles all four compositor profiles)
   const [canvasResolution, setCanvasResolution] = useState<CanvasResolution>('720p');
+  const [canvasFrameRate, setCanvasFrameRate] = useState<number>(30);
+  // Relay-reported received bitrate, mirrored into a ref so the quality
+  // tick always reads the latest value without re-keying its interval.
+  const bitrateRef = useRef(0);
+  const lastDroppedChunksRef = useRef(0);
+
+  /**
+   * Intelligent stream-quality adjustment (Assembly Bible Phase 1, item 5):
+   * the ResourceGuard's device signals + relay throughput + renderer
+   * encoder performance + router queue depth drive the quality controller,
+   * which steps the renderer profile AND the encoder bitrate. Runs only
+   * while a broadcast is live; the manual resolution buttons below are the
+   * director override (they go through the same controller so its state
+   * stays the single source of truth).
+   */
+  const getQualitySignals = useCallback((): QualitySignals => {
+    const routerStats = rtmpSenderRef.current?.getStats()?.routerStats;
+    const rendererStats = canvasRef.current?.getRendererStats?.() ?? null;
+    const droppedChunks = routerStats?.droppedChunks ?? 0;
+    const droppedChunksDelta = Math.max(0, droppedChunks - lastDroppedChunksRef.current);
+    lastDroppedChunksRef.current = droppedChunks;
+    return {
+      throughputKbps: bitrateRef.current > 0 ? bitrateRef.current : undefined,
+      encoderFrameMs: rendererStats?.avgFrameMs,
+      droppedFrames: resourceGuard.droppedFrames,
+      queueBytes: (routerStats?.bufferedBytes ?? 0) + (routerStats?.socketBufferedBytes ?? 0),
+      droppedChunksDelta,
+      memoryPressure: resourceGuard.memoryPressure,
+      level: resourceGuard.level,
+      fps: resourceGuard.fps,
+    };
+  }, [resourceGuard.droppedFrames, resourceGuard.memoryPressure, resourceGuard.level, resourceGuard.fps]);
+
+  const applyQualityChange = useCallback((change: QualityChange): boolean => {
+    // Renderer profile: canvas resize + draw-loop re-pace, same persistent
+    // output stream (Item 2 guarantee — no stream recreation).
+    setCanvasResolution(change.profile.compositorProfile);
+    setCanvasFrameRate(change.profile.frameRate);
+    const sender = rtmpSenderRef.current;
+    if (!sender || !sender.isConnected()) return true;
+    // Encoder bitrate: controlled restart, session/destinations preserved
+    // (DestinationRouter.applyEncoderBitrate). False defers the change —
+    // the hook retries it on the next tick.
+    return sender.applyQuality(change.profile.videoBitrateBps);
+  }, []);
+
+  const streamQuality = useStreamQuality({
+    enabled: appState.isStreaming,
+    getSignals: getQualitySignals,
+    onApply: applyQualityChange,
+  });
+
+  const cycleCanvasResolution = () => {
+    const order: CanvasResolution[] = ['720p', '1080p', '480p', '360p'];
+    const next = order[(order.indexOf(canvasResolution) + 1) % order.length];
+    streamQuality.setManual(qualityProfileForResolution(next));
+  };
 
   // Safe local recording (chunked, memory-aware)
   const [recordingQuality, setRecordingQuality] = useState<'auto' | 'high' | 'medium' | 'low'>(
@@ -346,15 +434,44 @@ const App: FC = () => {
   const localRecording = useLocalRecording({ quality: recordingQuality }, resourceGuard.level);
   const clipBufferRef = useRef<ClipBuffer | null>(null);
 
-  // audio pipeline
-  const { initAudio, combinedStream, levels } = useAudioPipeline({
+  // audio pipeline — the mixer's master output (combinedStream) is the
+  // audio the broadcast and the local recording consume (see
+  // handleBroadcast / toggleRecording). The compositor's program stream
+  // is video-only; the audio comes from here.
+  // NOTE: the hook returns extra fields (guestLevels, sceneVideoLevel,
+  // audienceMonitorEnabled, toggleAudienceMonitor) that the App.test.tsx
+  // mock does not provide — destructure them with defaults.
+  const {
+    initAudio,
+    combinedStream,
+    levels,
+    guestLevels = {},
+    sceneVideoLevel = 0,
+    audienceMonitorEnabled = false,
+    toggleAudienceMonitor,
+  } = useAudioPipeline({
     micStream: cameraStream,
+    screenStream,
     musicElement,
     videoElement: canvasRef.current?.getVideoElement(),
+    sceneVideoElements: canvasRef.current?.getSceneVideoElements() ?? [],
+    guestStreams: guestConnections.map((g) => ({
+      id: g.id,
+      stream: g.stream,
+      displayName: g.displayName,
+    })),
     micVolume,
     musicVolume,
     videoVolume,
+    screenVolume,
     isMicMuted,
+    musicMuted,
+    videoMuted,
+    screenMuted,
+    musicSolo,
+    videoSolo,
+    screenSolo,
+    duckingEnabled,
   });
 
   // Auto-initialize audio pipeline on studio load so combinedStream is ready
@@ -605,18 +722,29 @@ const App: FC = () => {
   };
 
   // ── camera / screen ────────────────────────────────────────────────────────
+  // Capture goes through the centralized source registry
+  // (services/sourceRegistry.ts): acquisition, the persistent source id and
+  // track teardown live there; App keeps only the React state the compositor
+  // renders from.
+
+  const stopCameraTracks = () => {
+    if (cameraSourceIdRef.current) {
+      sourceRegistry.releaseSource(cameraSourceIdRef.current);
+      cameraSourceIdRef.current = null;
+    } else if (cameraStream) {
+      cameraStream.getTracks().forEach((t) => t.stop());
+    }
+  };
 
   const toggleCamera = async () => {
     if (cameraStream) {
-      cameraStream.getTracks().forEach((t) => t.stop());
+      stopCameraTracks();
       setCameraStream(null);
     } else {
       try {
-        const s = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720, facingMode },
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        setCameraStream(s);
+        const { stream, sourceId } = await sourceRegistry.acquireCameraStream({ facingMode });
+        cameraSourceIdRef.current = sourceId;
+        setCameraStream(stream);
         initAudio();
       } catch (err) {
         console.error(err);
@@ -628,13 +756,13 @@ const App: FC = () => {
     const next = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
     if (cameraStream) {
-      cameraStream.getTracks().forEach((t) => t.stop());
+      stopCameraTracks();
       try {
-        const s = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720, facingMode: next },
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        const { stream, sourceId } = await sourceRegistry.acquireCameraStream({
+          facingMode: next,
         });
-        setCameraStream(s);
+        cameraSourceIdRef.current = sourceId;
+        setCameraStream(stream);
       } catch (err) {
         console.error(err);
       }
@@ -643,15 +771,18 @@ const App: FC = () => {
 
   const toggleScreen = async () => {
     if (screenStream) {
-      screenStream.getTracks().forEach((t) => t.stop());
+      if (screenSourceIdRef.current) {
+        sourceRegistry.releaseSource(screenSourceIdRef.current);
+        screenSourceIdRef.current = null;
+      } else {
+        screenStream.getTracks().forEach((t) => t.stop());
+      }
       setScreenStream(null);
     } else {
       try {
-        const s = await (navigator.mediaDevices as any).getDisplayMedia({
-          video: true,
-          audio: true,
-        });
-        setScreenStream(s);
+        const { stream, sourceId } = await sourceRegistry.acquireScreenStream();
+        screenSourceIdRef.current = sourceId;
+        setScreenStream(stream);
         initAudio();
       } catch (err) {
         console.error(err);
@@ -661,11 +792,23 @@ const App: FC = () => {
 
   // ── clip buffer ────────────────────────────────────────────────────────────
 
+  // Latest mixed program audio, for the clip buffer below. Kept in a ref
+  // so the buffer is not restarted (losing its 30 s) when audio arrives.
+  const combinedStreamRef = useRef<MediaStream | null>(null);
+  combinedStreamRef.current = combinedStream;
+  bitrateRef.current = appState.bitrate;
+
   useEffect(() => {
     const canvasStream = canvasRef.current?.getStream();
     if (!canvasStream) return;
     if (!clipBufferRef.current) {
-      clipBufferRef.current = new ClipBuffer(canvasStream);
+      // Clips get the same audio the audience hears: canvas video plus
+      // the mixer's master output. (Previously clips were video-only.)
+      const clipTracks = [
+        ...canvasStream.getVideoTracks(),
+        ...(combinedStreamRef.current?.getAudioTracks() ?? []),
+      ];
+      clipBufferRef.current = new ClipBuffer(new MediaStream(clipTracks));
     }
     clipBufferRef.current.start();
     return () => {
@@ -684,9 +827,64 @@ const App: FC = () => {
 
   // ── broadcast / recording ──────────────────────────────────────────────────
 
+  /** Single place that builds (or reuses) the RTMP sender. */
+  const ensureSender = () => {
+    if (!rtmpSenderRef.current) {
+      rtmpSenderRef.current = new RTMPSender(
+        (id, status) =>
+          setDestinations((prev) => prev.map((d) => (d.id === id ? { ...d, status } : d))),
+        {
+          userPlan: (userProfile?.subscription?.plan as any) || 'free',
+          userId: user?.uid || 'guest',
+          userEmail: user?.email || null,
+          cloudHoursUsed: userProfile?.usage?.cloudHoursUsed || 0,
+          streamingMode: 'local',
+        },
+        (stats) => setAppState((prev) => ({ ...prev, bitrate: stats.bitrate })),
+        (status) => setBroadcastHealth(status),
+      );
+    }
+    return rtmpSenderRef.current;
+  };
+
+  /** Build the program output stream (canvas video + mixed master audio)
+   *  and refuse — with a clear reason — when it has no functioning video
+   *  or audio track. Returns null after alerting. */
+  const buildProgramStream = (): MediaStream | null => {
+    // Ensure audio pipeline is initialized (creates AudioContext + destination)
+    initAudio();
+
+    const canvasStream = canvasRef.current?.getStream();
+    if (!canvasStream)
+      return (
+        alert('Media not ready — no video source. Enable your camera or share your screen first.'),
+        null
+      );
+
+    const tracks = [...canvasStream.getVideoTracks()];
+    if (combinedStream && combinedStream.getAudioTracks().length > 0) {
+      tracks.push(...combinedStream.getAudioTracks());
+    }
+    const outputStream = new MediaStream(tracks);
+    const validation = validateProgramStream(outputStream);
+    if (!validation.ok) {
+      alert(`Cannot start broadcast:\n\n${validation.issues.join('\n')}`);
+      return null;
+    }
+    return outputStream;
+  };
+
   const handleBroadcast = async () => {
+    // Idempotent start: a second press while one is in flight (or live)
+    // is a no-op, never a second broadcast.
+    if (broadcastStartingRef.current) return;
     if (appState.isStreaming) {
       await rtmpSenderRef.current?.disconnect();
+      setBroadcastHealth(null);
+      try {
+        sessionStorage.removeItem('chatscream:lastBroadcastSession');
+      } catch {}
+      setResumeSessionId(null);
       setAppState((prev) => ({ ...prev, isStreaming: false, streamDuration: 0 }));
     } else {
       // ── Pre-flight checks ──────────────────────────────────────────────
@@ -715,40 +913,26 @@ const App: FC = () => {
         );
       }
 
-      // Ensure audio pipeline is initialized (creates AudioContext + destination)
-      initAudio();
+      const outputStream = buildProgramStream();
+      if (!outputStream) return;
 
-      const canvasStream = canvasRef.current?.getStream();
-      if (!canvasStream)
-        return alert(
-          'Media not ready — no video source. Enable your camera or share your screen first.',
-        );
+      // Stage the current quality profile's encoder bitrate before the
+      // router creates the MediaRecorder (Item 5): the broadcast starts
+      // at the quality the controller currently holds, instead of the
+      // browser's default bitrate.
+      ensureSender().setEncoderBitrate(streamQuality.profile.videoBitrateBps);
 
-      // Build output: video always required, audio optional
-      const tracks = [...canvasStream.getVideoTracks()];
-      if (combinedStream && combinedStream.getAudioTracks().length > 0) {
-        tracks.push(...combinedStream.getAudioTracks());
-      } else {
-        console.warn('⚠️ No audio tracks available — streaming video-only');
-      }
-      const outputStream = new MediaStream(tracks);
-
-      if (!rtmpSenderRef.current) {
-        rtmpSenderRef.current = new RTMPSender(
-          (id, status) =>
-            setDestinations((prev) => prev.map((d) => (d.id === id ? { ...d, status } : d))),
-          {
-            userPlan: (userProfile?.subscription?.plan as any) || 'free',
-            userId: user?.uid || 'guest',
-            userEmail: user?.email || null,
-            cloudHoursUsed: userProfile?.usage?.cloudHoursUsed || 0,
-            streamingMode: 'local',
-          },
-          (stats) => setAppState((prev) => ({ ...prev, bitrate: stats.bitrate })),
-        );
-      }
+      broadcastStartingRef.current = true;
+      setIsBroadcastStarting(true);
       try {
-        await rtmpSenderRef.current.connect(outputStream, destinations);
+        await ensureSender().connect(outputStream, destinations);
+        const sessionId = rtmpSenderRef.current?.getSessionId();
+        if (sessionId) {
+          try {
+            sessionStorage.setItem('chatscream:lastBroadcastSession', sessionId);
+          } catch {}
+          setResumeSessionId(sessionId);
+        }
         setAppState((prev) => ({ ...prev, isStreaming: true }));
       } catch (err) {
         console.error(err);
@@ -756,7 +940,39 @@ const App: FC = () => {
         alert(`Streaming failed: ${message}`);
         // Reset destination statuses
         setDestinations((prev) => prev.map((d) => ({ ...d, status: 'offline' as const })));
+      } finally {
+        broadcastStartingRef.current = false;
+        setIsBroadcastStarting(false);
       }
+    }
+  };
+
+  /** Rejoin a still-live broadcast session (e.g. after a reload or a
+   *  dropped tab) instead of starting a second broadcast. */
+  const handleRejoinBroadcast = async () => {
+    if (!resumeSessionId || broadcastStartingRef.current || appState.isStreaming) return;
+    const enabledDests = destinations.filter((d) => d.isEnabled);
+    if (enabledDests.length === 0) {
+      return alert('No destinations enabled. Enable at least one destination, then reconnect.');
+    }
+    const outputStream = buildProgramStream();
+    if (!outputStream) return;
+    broadcastStartingRef.current = true;
+    setIsBroadcastStarting(true);
+    try {
+      await ensureSender().rejoin(resumeSessionId, outputStream, destinations);
+      setAppState((prev) => ({ ...prev, isStreaming: true }));
+    } catch (err) {
+      console.error(err);
+      const message = err instanceof Error ? err.message : 'Failed to reconnect';
+      alert(`Reconnect failed: ${message}\n\nThe session may have ended — press GO LIVE to start a new broadcast.`);
+      try {
+        sessionStorage.removeItem('chatscream:lastBroadcastSession');
+      } catch {}
+      setResumeSessionId(null);
+    } finally {
+      broadcastStartingRef.current = false;
+      setIsBroadcastStarting(false);
     }
   };
 
@@ -1189,10 +1405,13 @@ const App: FC = () => {
   // ── shared canvas preview + overlay ───────────────────────────────────────
 
   // Multiview TAKE handler — pushes preview layout → program (live)
-  const handleMultiviewTake = useCallback((newLayout: LayoutMode, newScene: Scene | null) => {
-    setLayout(newLayout);
-    setActiveScene(newScene);
-  }, []);
+  const handleMultiviewTake = useCallback(
+    (newLayout: LayoutMode, newScene: Scene | null) => {
+      setLayout(newLayout);
+      sceneLibrary.setActiveScene(newScene ? newScene.id : null);
+    },
+    [sceneLibrary],
+  );
 
   const canvasPreview = multiviewEnabled ? (
     // ── Switcher-style Program / Preview split ──
@@ -1261,7 +1480,7 @@ const App: FC = () => {
         </button>
         <div className="h-4 w-[1px] bg-gray-700 mx-1" />
         <button
-          onClick={() => setCanvasResolution((r) => (r === '720p' ? '1080p' : '720p'))}
+          onClick={cycleCanvasResolution}
           className="px-2 py-1 rounded-lg bg-gray-800 text-gray-400 hover:text-white text-[11px] font-bold tabular-nums min-w-[44px] text-center transition-colors"
           title={`Canvas output: ${canvasResolution} — click to toggle`}
         >
@@ -1325,6 +1544,7 @@ const App: FC = () => {
         graphics={graphicsState}
         mirrorCamera={isMirrored}
         resolution={canvasResolution}
+        frameRate={canvasFrameRate}
       />
 
       {/* HTML/CSS Scream Overlay (replaces canvas-based rendering) */}
@@ -1413,7 +1633,7 @@ const App: FC = () => {
         <div className="h-4 w-[1px] bg-gray-700 mx-1" />
 
         <button
-          onClick={() => setCanvasResolution((r) => (r === '720p' ? '1080p' : '720p'))}
+          onClick={cycleCanvasResolution}
           className="px-2 py-1 rounded-lg bg-gray-800 text-gray-400 hover:text-white text-[11px] font-bold tabular-nums min-w-[44px] text-center transition-colors"
           title={`Canvas output: ${canvasResolution} — click to toggle`}
         >
@@ -1635,20 +1855,23 @@ const App: FC = () => {
           <SceneSelector
             scenes={sceneLibrary.scenes}
             activeSceneId={activeScene?.id || null}
-            onSceneSelect={setActiveScene}
+            onSceneSelect={(scene) => sceneLibrary.setActiveScene(scene ? scene.id : null)}
             cameraStream={cameraStream}
             screenStream={screenStream}
-            onAddScene={() => setActiveScene(sceneLibrary.addScene())}
+            onAddScene={() => {
+              const added = sceneLibrary.addScene();
+              sceneLibrary.setActiveScene(added.id);
+            }}
             onDuplicateScene={(id) => {
               const copy = sceneLibrary.duplicateScene(id);
-              if (copy) setActiveScene(copy);
+              if (copy) sceneLibrary.setActiveScene(copy.id);
             }}
             onRenameScene={sceneLibrary.renameScene}
             onDeleteScene={sceneLibrary.deleteScene}
             onMoveScene={sceneLibrary.moveScene}
             onResetScenes={() => {
+              // resetScenes clears the active scene as part of the reset.
               sceneLibrary.resetScenes();
-              setActiveScene(null);
             }}
           />
           {/* Graphics panel on desktop sidebar */}
@@ -1803,20 +2026,23 @@ const App: FC = () => {
               <SceneSelector
                 scenes={sceneLibrary.scenes}
                 activeSceneId={activeScene?.id || null}
-                onSceneSelect={setActiveScene}
+                onSceneSelect={(scene) => sceneLibrary.setActiveScene(scene ? scene.id : null)}
                 cameraStream={cameraStream}
                 screenStream={screenStream}
-                onAddScene={() => setActiveScene(sceneLibrary.addScene())}
+                onAddScene={() => {
+                  const added = sceneLibrary.addScene();
+                  sceneLibrary.setActiveScene(added.id);
+                }}
                 onDuplicateScene={(id) => {
                   const copy = sceneLibrary.duplicateScene(id);
-                  if (copy) setActiveScene(copy);
+                  if (copy) sceneLibrary.setActiveScene(copy.id);
                 }}
                 onRenameScene={sceneLibrary.renameScene}
                 onDeleteScene={sceneLibrary.deleteScene}
                 onMoveScene={sceneLibrary.moveScene}
                 onResetScenes={() => {
+                  // resetScenes clears the active scene as part of the reset.
                   sceneLibrary.resetScenes();
-                  setActiveScene(null);
                 }}
               />
             </div>
@@ -1948,14 +2174,40 @@ const App: FC = () => {
               micVolume={micVolume}
               musicVolume={musicVolume}
               videoVolume={videoVolume}
+              screenVolume={screenVolume}
               onMicVolumeChange={setMicVolume}
               onMusicVolumeChange={setMusicVolume}
               onVideoVolumeChange={setVideoVolume}
+              onScreenVolumeChange={setScreenVolume}
               micLevel={levels.mic}
               musicLevel={levels.music}
               videoLevel={levels.video}
+              screenLevel={levels.screen ?? 0}
+              masterLevel={levels.master ?? 0}
+              sceneVideoLevel={sceneVideoLevel}
               isMicMuted={isMicMuted}
               onMicMuteToggle={() => setIsMicMuted(!isMicMuted)}
+              musicMuted={musicMuted}
+              onMusicMuteToggle={() => setMusicMuted(!musicMuted)}
+              videoMuted={videoMuted}
+              onVideoMuteToggle={() => setVideoMuted(!videoMuted)}
+              screenMuted={screenMuted}
+              onScreenMuteToggle={() => setScreenMuted(!screenMuted)}
+              musicSolo={musicSolo}
+              onMusicSoloToggle={() => setMusicSolo(!musicSolo)}
+              videoSolo={videoSolo}
+              onVideoSoloToggle={() => setVideoSolo(!videoSolo)}
+              screenSolo={screenSolo}
+              onScreenSoloToggle={() => setScreenSolo(!screenSolo)}
+              duckingEnabled={duckingEnabled}
+              onDuckingToggle={() => setDuckingEnabled(!duckingEnabled)}
+              guestChannels={guestConnections.map((g) => ({
+                id: g.id,
+                name: g.displayName,
+                level: guestLevels[`guest:${g.id}`] ?? 0,
+              }))}
+              audienceMonitorEnabled={audienceMonitorEnabled}
+              onAudienceMonitorToggle={toggleAudienceMonitor}
             />
           </div>
         )}
@@ -1987,6 +2239,48 @@ const App: FC = () => {
               {appState.isStreaming && !isMobile && (
                 <div className="text-[10px] font-bold text-brand-400 uppercase tracking-tight">
                   {appState.bitrate} kbps
+                </div>
+              )}
+              {appState.isStreaming && (
+                <div
+                  className="text-[10px] font-bold text-gray-300 uppercase tracking-tight"
+                  title={
+                    streamQuality.lastChange
+                      ? `Last quality change: ${streamQuality.lastChange.reason}`
+                      : 'Quality adjusts automatically from upload, encoder and device signals.'
+                  }
+                >
+                  {streamQuality.profile.label} · {streamQuality.profile.compositorProfile}
+                  {streamQuality.profile.frameRate}
+                  {streamQuality.applyPending ? ' · applying…' : ''}
+                </div>
+              )}
+              {appState.isStreaming && (
+                <div
+                  className={`text-[10px] font-bold uppercase tracking-tight ${
+                    broadcastHealth?.state === 'live'
+                      ? 'text-green-400'
+                      : broadcastHealth?.state === 'degraded'
+                        ? 'text-yellow-400'
+                        : broadcastHealth?.state === 'failed'
+                          ? 'text-red-400'
+                          : 'text-gray-300'
+                  }`}
+                  title={
+                    broadcastHealth?.state === 'reconnecting'
+                      ? 'Connection lost — the relay is showing a standby screen on your destinations while it reconnects.'
+                      : 'Broadcast status reported by the relay, not assumed from the local connection.'
+                  }
+                >
+                  {broadcastHealth?.state === 'live'
+                    ? 'Live'
+                    : broadcastHealth?.state === 'degraded'
+                      ? `Degraded — ${broadcastHealth.live}/${broadcastHealth.total} live`
+                      : broadcastHealth?.state === 'reconnecting'
+                        ? 'Reconnecting — standby live'
+                        : broadcastHealth?.state === 'failed'
+                          ? 'Connection failed'
+                          : 'Connecting…'}
                 </div>
               )}
               {appState.isStreaming && destinations.length > 0 && (
@@ -2057,9 +2351,20 @@ const App: FC = () => {
               className={appState.isRecording ? 'animate-pulse' : ''}
             />
           </button>
+          {!appState.isStreaming && resumeSessionId && (
+            <button
+              onClick={handleRejoinBroadcast}
+              disabled={isBroadcastStarting}
+              className="px-3 py-2 rounded-lg font-bold text-xs bg-gray-800 hover:bg-gray-700 border border-gray-600 disabled:opacity-50"
+              title="Reconnect to the still-live broadcast session instead of starting a new one"
+            >
+              ↩ Reconnect
+            </button>
+          )}
           <button
             onClick={handleBroadcast}
-            className={`px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm transition-all ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
+            disabled={isBroadcastStarting}
+            className={`px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm transition-all disabled:opacity-50 ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
             title="Go Live / Stop (Space)"
           >
             {appState.isStreaming ? (
@@ -2067,7 +2372,7 @@ const App: FC = () => {
             ) : (
               <Play size={16} fill="currentColor" />
             )}
-            {appState.isStreaming ? 'STOP' : 'GO LIVE'}
+            {isBroadcastStarting ? 'STARTING…' : appState.isStreaming ? 'STOP' : 'GO LIVE'}
           </button>
           <div className="relative">
             <button

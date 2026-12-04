@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { getRecordingObject, isS3Enabled, uploadRecordingFile } from './storage.js';
+import { createSessionStore } from './relay/sessionStore.js';
 
 const port = Number(process.env.PORT || 10000);
 const graceMs = Number(process.env.RELAY_RECONNECT_GRACE_MS || 30000);
+const standbyDelayMs = Number(process.env.RELAY_STANDBY_DELAY_MS || 3000);
 const authBase = String(process.env.RELAY_AUTH_BASE_URL || 'https://www.chatscream.live').replace(/\/$/, '');
 const allowedOrigins = new Set(
   String(process.env.CORS_ORIGINS || 'https://www.chatscream.live,https://chatscream.live')
@@ -17,6 +19,13 @@ const allowedOrigins = new Set(
 );
 const recordingDir = process.env.RELAY_RECORDING_TMP_DIR || '/tmp/chatscream-recordings';
 fs.mkdirSync(recordingDir, { recursive: true });
+
+/** Server-owned broadcast sessions: ids + tickets only exist because the
+ *  server created them (see ./relay/sessionStore.js). The ingest socket
+ *  never invents a session for an id it was handed. */
+const sessionStore = createSessionStore();
+/** Runtime state per server-owned session id (sockets, FFmpeg procs). */
+const sessions = new Map();
 
 const corsOrigin = (req) => {
   const origin = String(req.headers.origin || '');
@@ -84,12 +93,68 @@ const getRecordingPolicy = async (token) => {
   }
 };
 
+const readJsonBody = (req, limitBytes = 8192) =>
+  new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+
+const createRuntimeSession = (id, ownerUid) => {
+  const session = {
+    id,
+    ownerUid,
+    ws: null,
+    authenticated: false,
+    authToken: '',
+    userId: ownerUid,
+    procs: new Map(),
+    standbyProcs: new Map(),
+    destinations: new Map(),
+    intentionalKills: new Set(),
+    initSegment: null,
+    awaitingInit: false,
+    hadConnection: false,
+    standbyActive: false,
+    cleanupTimer: null,
+    standbyTimer: null,
+    bytesReceived: 0,
+    lastStatsTime: Date.now(),
+    droppedChunks: 0,
+    cloudRecordingAllowed: false,
+    recordingProc: null,
+    recordingPath: '',
+    recordingId: '',
+    recordingStartedAt: 0,
+    recordingPolicy: { allowed: false, storageConfigured: false, remainingBytes: 0 },
+  };
+  sessions.set(id, session);
+  return session;
+};
+
 const server = http.createServer(async (req, res) => {
   const origin = corsOrigin(req);
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Vary', 'Origin');
   }
 
@@ -108,7 +173,95 @@ const server = http.createServer(async (req, res) => {
         relay: true,
         ffmpeg: true,
         reconnectGraceMs: graceMs,
+        standbyDelayMs,
+        activeSessions: sessions.size,
         cloudRecordingStorage: isS3Enabled,
+      }),
+    );
+    return;
+  }
+
+  // ── Server-owned broadcast sessions ──────────────────────────────────
+  // POST /api/broadcast/sessions — authenticated; creates a session and
+  // returns a short-lived single-use ticket for the ingest socket. With
+  // { sessionId } in the body it mints a fresh ticket for an existing
+  // session the caller owns (director rejoin) instead of creating one.
+  if (req.method === 'POST' && parsed.pathname === '/api/broadcast/sessions') {
+    const token = readBearer(req);
+    const auth = await verifyToken(token);
+    if (!auth) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Authentication required.' }));
+      return;
+    }
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+      return;
+    }
+    const requestedId = String(body?.sessionId || '');
+    if (requestedId) {
+      const minted = sessionStore.mintTicket(requestedId, auth.uid);
+      if (!minted) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ code: 'unknown_session', message: 'Broadcast session is not live.' }));
+        return;
+      }
+      const session = sessions.get(requestedId);
+      if (session) session.authToken = token;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ...minted, reconnectGraceMs: graceMs }));
+      return;
+    }
+    const created = sessionStore.createWithTicket(auth.uid);
+    if (!created) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Could not create broadcast session.' }));
+      return;
+    }
+    const session = createRuntimeSession(created.sessionId, auth.uid);
+    session.authToken = token;
+    session.recordingPolicy = await getRecordingPolicy(token);
+    session.cloudRecordingAllowed = Boolean(session.recordingPolicy.allowed && isS3Enabled);
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...created, reconnectGraceMs: graceMs }));
+    return;
+  }
+
+  // GET /api/broadcast/sessions/:id — real session status for the owning
+  // director (is it still live, which destinations are up). Other callers
+  // get 404: session existence is not leaked.
+  if (req.method === 'GET' && parsed.pathname.startsWith('/api/broadcast/sessions/')) {
+    const token = readBearer(req);
+    const auth = await verifyToken(token);
+    const sessionId = decodeURIComponent(parsed.pathname.slice('/api/broadcast/sessions/'.length));
+    const record = sessionStore.get(sessionId);
+    const session = sessions.get(sessionId);
+    if (!auth || !record || record.ownerUid !== auth.uid || !session) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 'unknown_session', message: 'Broadcast session is not live.' }));
+      return;
+    }
+    const destinations = Array.from(session.destinations.values()).map((dest) => ({
+      id: dest.id,
+      platform: dest.platform || dest.name || '',
+      state: session.procs.has(dest.id)
+        ? 'live'
+        : session.standbyProcs.has(dest.id)
+          ? 'standby'
+          : 'offline',
+    }));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        sessionId: session.id,
+        live: session.procs.size > 0 || session.standbyProcs.size > 0,
+        connected: Boolean(session.ws),
+        standbyActive: session.standbyActive,
+        destinations,
       }),
     );
     return;
@@ -154,8 +307,9 @@ const server = http.createServer(async (req, res) => {
   res.end(JSON.stringify({ error: 'Not found' }));
 });
 
-const wss = new WebSocketServer({ server });
-const sessions = new Map();
+/** Bound a single WebSocket message: a MediaRecorder chunk is ~1s of
+ *  media, far below this; anything larger is a protocol violation. */
+const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 * 1024 });
 
 const DEFAULT_RTMP_URLS = {
   youtube: 'rtmp://a.rtmp.youtube.com/live2/',
@@ -176,7 +330,11 @@ const resolveServerUrl = (dest) => {
 };
 
 const buildArgs = (outputUrl) => [
-  '-fflags', '+nobuffer+flush_packets',
+  // NOTE: no +nobuffer here. On FFmpeg 8.x, AVFMT_FLAG_NOBUFFER breaks
+  // VP8/VP9-in-WebM decoding from a pipe (every packet rejected as
+  // invalid data), which is exactly what browsers send. +flush_packets
+  // + low_delay + zerolatency still keep the path low-latency.
+  '-fflags', '+flush_packets',
   '-flags', 'low_delay',
   '-i', 'pipe:0',
   '-c:v', 'libx264',
@@ -194,7 +352,8 @@ const buildArgs = (outputUrl) => [
 ];
 
 const buildArchiveArgs = (filePath) => [
-  '-fflags', '+nobuffer+flush_packets',
+  // See buildArgs: +nobuffer breaks VP8/VP9 decoding on FFmpeg 8.x.
+  '-fflags', '+flush_packets',
   '-flags', 'low_delay',
   '-i', 'pipe:0',
   '-map', '0:v:0',
@@ -205,44 +364,64 @@ const buildArchiveArgs = (filePath) => [
   filePath,
 ];
 
-const getSession = (id) => {
-  let session = sessions.get(id);
-  if (!session) {
-    session = {
-      id,
-      ws: null,
-      authenticated: false,
-      authToken: '',
-      userId: '',
-      procs: new Map(),
-      destinations: new Map(),
-      intentionalKills: new Set(),
-      initSegment: null,
-      cleanupTimer: null,
-      bytesReceived: 0,
-      lastStatsTime: Date.now(),
-      cloudRecordingAllowed: false,
-      recordingProc: null,
-      recordingPath: '',
-      recordingId: '',
-      recordingStartedAt: 0,
-    };
-    sessions.set(id, session);
+/** Standby slate: a server-generated feed (dark slate + silence) that keeps
+ *  a destination's RTMP connection alive while the director's feed is
+ *  down, instead of a frozen frame or a dead stream. */
+const standbyFont = [
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+].find((p) => {
+  try { return fs.existsSync(p); } catch { return false; }
+});
+
+const buildStandbyArgs = (outputUrl) => {
+  const args = [
+    '-f', 'lavfi',
+    '-i', 'color=c=0x0b1220:s=1280x720:r=30',
+    '-f', 'lavfi',
+    '-i', 'anullsrc=r=44100:cl=stereo',
+  ];
+  if (standbyFont) {
+    args.push(
+      '-vf',
+      `drawtext=fontfile=${standbyFont}:text='Standby — stream resumes shortly':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.5:boxborderw=20`,
+    );
   }
-  return session;
+  args.push(
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-tune', 'zerolatency',
+    '-g', '60',
+    '-b:v', '1500k',
+    '-maxrate', '1500k',
+    '-bufsize', '3000k',
+    '-c:a', 'aac',
+    '-b:a', '96k',
+    '-ar', '44100',
+    '-f', 'flv',
+    outputUrl,
+  );
+  return args;
 };
 
 const send = (session, payload) => {
   if (session.ws?.readyState === 1) session.ws.send(JSON.stringify(payload));
 };
 
-const stopDestination = (session, destId) => {
+/** Kill one destination's feed process without dropping the destination
+ *  record (used for standby swaps and respawns). */
+const killFeedProc = (session, destId) => {
   const proc = session.procs.get(destId);
-  session.destinations.delete(destId);
   if (!proc) return;
+  session.procs.delete(destId);
   session.intentionalKills.add(destId);
   try { proc.stdin.end(); } catch {}
   try { proc.kill(); } catch {}
+};
+
+const stopDestination = (session, destId) => {
+  killFeedProc(session, destId);
+  session.destinations.delete(destId);
 };
 
 const spawnDestination = (session, dest) => {
@@ -289,7 +468,55 @@ const spawnDestination = (session, dest) => {
     }
   });
 
-  if (session.initSegment && proc.stdin.writable) proc.stdin.write(session.initSegment);
+  // Prime a late-joining process with the cached init segment — but never
+  // a stale one: while awaitingInit (after a resume) the next binary
+  // chunk becomes the new init segment and is written then.
+  if (session.initSegment && !session.awaitingInit && proc.stdin.writable) {
+    proc.stdin.write(session.initSegment);
+  }
+};
+
+/** Swap every live feed for the server-generated standby slate. Called
+ *  shortly after the director's socket drops; the RTMP outputs stay up
+ *  so platforms show "standby" instead of ending the stream. */
+const startStandby = (session) => {
+  if (session.standbyActive || !sessions.has(session.id)) return;
+  const dests = Array.from(session.destinations.values()).filter((d) => session.procs.has(d.id));
+  if (dests.length === 0) return;
+  session.standbyActive = true;
+  for (const dest of dests) {
+    const serverUrl = resolveServerUrl(dest);
+    if (!serverUrl) continue;
+    const base = serverUrl.endsWith('/') ? serverUrl : `${serverUrl}/`;
+    const outputUrl = `${base}${String(dest.streamKey || '').trim()}`;
+    killFeedProc(session, dest.id);
+    console.log(`Standby feed for relay session ${session.id}, destination ${dest.id}`);
+    const proc = spawn('ffmpeg', buildStandbyArgs(outputUrl));
+    session.standbyProcs.set(dest.id, proc);
+    proc.on('error', (error) => {
+      console.error(`Standby FFmpeg failed for ${session.id}/${dest.id}:`, error.message);
+    });
+    proc.on('close', (code) => {
+      if (session.standbyProcs.get(dest.id) === proc) session.standbyProcs.delete(dest.id);
+      if (code !== 0 && code !== null) {
+        console.warn(`Standby feed for ${session.id}/${dest.id} exited with code ${code}`);
+      }
+    });
+  }
+};
+
+const stopStandby = (session) => {
+  if (session.standbyTimer) {
+    clearTimeout(session.standbyTimer);
+    session.standbyTimer = null;
+  }
+  if (!session.standbyActive && session.standbyProcs.size === 0) return;
+  session.standbyActive = false;
+  for (const [destId, proc] of Array.from(session.standbyProcs.entries())) {
+    session.standbyProcs.delete(destId);
+    try { proc.stdin.end(); } catch {}
+    try { proc.kill(); } catch {}
+  }
 };
 
 const startArchive = (session) => {
@@ -306,13 +533,12 @@ const startArchive = (session) => {
   send(session, { type: 'cloud_recording_started', recordingId: session.recordingId });
 };
 
-const finalizeArchive = async (session) => {
-  const proc = session.recordingProc;
-  const filePath = session.recordingPath;
-  const recordingId = session.recordingId;
+/** Finalize one archive segment. Takes a snapshot so a resume can rotate
+ *  to a new file while the old segment uploads in the background. Notifies
+ *  the attached socket (if any) of the outcome. */
+const finalizeArchiveSnapshot = async (snapshot, session) => {
+  const { proc, filePath, recordingId, startedAt, authToken, userId, destinations } = snapshot;
   if (!proc || !filePath || !recordingId) return;
-
-  session.recordingProc = null;
   try { proc.stdin.end(); } catch {}
   await new Promise((resolve) => {
     let done = false;
@@ -332,26 +558,25 @@ const finalizeArchive = async (session) => {
     if (!fs.existsSync(filePath) || fs.statSync(filePath).size < 1024) throw new Error('Cloud archive is empty.');
     const uploaded = await uploadRecordingFile({
       filePath,
-      userId: session.userId,
+      userId,
       recordingId,
     });
-    const durationSeconds = Math.max(0, Math.round((Date.now() - session.recordingStartedAt) / 1000));
-    const destinations = Array.from(session.destinations.values()).map((dest) => dest.platform || dest.name || 'custom');
+    const durationSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
     const registered = await fetch(`${authBase}/api/recordings`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${session.authToken}`,
+        authorization: `Bearer ${authToken}`,
         'content-type': 'application/json',
       },
       body: JSON.stringify({
         id: recordingId,
-        title: `Live show ${new Date(session.recordingStartedAt).toLocaleString()}`,
+        title: `Live show ${new Date(startedAt).toLocaleString()}`,
         url: uploaded.url,
         storageKey: uploaded.key,
         sizeBytes: uploaded.sizeBytes,
         durationSeconds,
         format: 'mkv',
-        createdAt: new Date(session.recordingStartedAt).toISOString(),
+        createdAt: new Date(startedAt).toISOString(),
         destinations,
       }),
     });
@@ -359,31 +584,76 @@ const finalizeArchive = async (session) => {
       const text = await registered.text();
       throw new Error(`Recording uploaded but account registration failed: ${registered.status} ${text}`);
     }
-    send(session, {
-      type: 'cloud_recording_saved',
-      recordingId,
-      sizeBytes: uploaded.sizeBytes,
-      durationSeconds,
-    });
-    console.log(`Cloud DVR saved for ${session.userId}: ${recordingId}`);
+    if (session) {
+      send(session, {
+        type: 'cloud_recording_saved',
+        recordingId,
+        sizeBytes: uploaded.sizeBytes,
+        durationSeconds,
+      });
+    }
+    console.log(`Cloud DVR saved for ${userId}: ${recordingId}`);
   } catch (error) {
     console.error('Cloud DVR finalize failed:', error);
-    send(session, { type: 'cloud_recording_error', message: error.message });
+    if (session) send(session, { type: 'cloud_recording_error', message: error.message });
   } finally {
     try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch {}
-    session.recordingPath = '';
-    session.recordingId = '';
-    session.recordingStartedAt = 0;
   }
+};
+
+const finalizeArchive = async (session) => {
+  const snapshot = {
+    proc: session.recordingProc,
+    filePath: session.recordingPath,
+    recordingId: session.recordingId,
+    startedAt: session.recordingStartedAt,
+    authToken: session.authToken,
+    userId: session.userId,
+    destinations: Array.from(session.destinations.values()).map((dest) => dest.platform || dest.name || 'custom'),
+  };
+  session.recordingProc = null;
+  session.recordingPath = '';
+  session.recordingId = '';
+  session.recordingStartedAt = 0;
+  await finalizeArchiveSnapshot(snapshot, session);
+};
+
+/** On resume the archive rotates: the pre-drop segment finalizes in the
+ *  background and a fresh file starts with the new init segment, so a
+ *  mid-stream EBML header never corrupts the recording. */
+const rotateArchive = (session) => {
+  if (!session.recordingProc) return;
+  const snapshot = {
+    proc: session.recordingProc,
+    filePath: session.recordingPath,
+    recordingId: session.recordingId,
+    startedAt: session.recordingStartedAt,
+    authToken: session.authToken,
+    userId: session.userId,
+    destinations: Array.from(session.destinations.values()).map((dest) => dest.platform || dest.name || 'custom'),
+  };
+  session.recordingProc = null;
+  session.recordingPath = '';
+  session.recordingId = '';
+  session.recordingStartedAt = 0;
+  void finalizeArchiveSnapshot(snapshot, session);
+  startArchive(session);
 };
 
 const destroySession = async (session) => {
   if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  stopStandby(session);
   for (const destId of Array.from(session.procs.keys())) stopDestination(session, destId);
   await finalizeArchive(session);
   sessions.delete(session.id);
+  sessionStore.remove(session.id);
   console.log(`Relay session ${session.id} destroyed`);
 };
+
+/** Server-side write backpressure: a destination FFmpeg process whose
+ *  stdin buffer is full is not fed further chunks — they are dropped and
+ *  counted instead of queueing unboundedly in memory. */
+const SERVER_WRITE_HIGH_WATERMARK = 8 * 1024 * 1024;
 
 wss.on('connection', (ws, req) => {
   const origin = String(req.headers.origin || '');
@@ -404,61 +674,134 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
-  const session = getSession(sessionId);
-  if (session.cleanupTimer) {
-    clearTimeout(session.cleanupTimer);
-    session.cleanupTimer = null;
+  // Authenticate BEFORE attaching: the socket is not bound to the session,
+  // and no media or command is accepted, until ownership is proven. An
+  // unknown session id is rejected outright — sessions are only created
+  // by POST /api/broadcast/sessions, never by connecting.
+  const session = sessions.get(sessionId);
+  if (!session) {
+    ws.close(4401, 'Unknown broadcast session');
+    return;
   }
-  session.ws = ws;
-  session.authenticated = false;
-  console.log(`Relay WebSocket attached to ${sessionId}`);
 
-  const statsTimer = setInterval(() => {
-    if (!session.authenticated || session.procs.size === 0 || session.bytesReceived === 0) return;
-    const now = Date.now();
-    const seconds = Math.max((now - session.lastStatsTime) / 1000, 0.001);
-    const bitrate = Math.round((session.bytesReceived * 8) / seconds / 1000);
-    send(session, { type: 'stats', bitrate });
-    session.bytesReceived = 0;
-    session.lastStatsTime = now;
-  }, 2000);
+  let attached = false;
+  let statsTimer = null;
+
+  const attach = (uid, authToken) => {
+    if (attached) return;
+    attached = true;
+    clearTimeout(authTimer);
+    // A rejoin takes over: the previous socket (dead tab, stale
+    // connection) is closed so two directors cannot feed one session.
+    if (session.ws && session.ws !== ws) {
+      try { session.ws.close(1000, 'Replaced by a new connection'); } catch {}
+    }
+    if (session.cleanupTimer) {
+      clearTimeout(session.cleanupTimer);
+      session.cleanupTimer = null;
+    }
+    if (session.standbyTimer) {
+      clearTimeout(session.standbyTimer);
+      session.standbyTimer = null;
+    }
+    session.ws = ws;
+    session.authenticated = true;
+    session.userId = uid;
+    if (authToken) session.authToken = authToken;
+    const resumed = session.hadConnection;
+    session.hadConnection = true;
+    console.log(`Relay WebSocket attached to ${sessionId}${resumed ? ' (resume)' : ''}`);
+    send(session, {
+      type: 'authenticated',
+      reconnectGraceMs: graceMs,
+      resumed,
+      standbyActive: session.standbyActive,
+      cloudRecordingEnabled: session.cloudRecordingAllowed,
+      cloudStorageConfigured: Boolean(session.recordingPolicy.storageConfigured),
+      cloudRemainingBytes: session.recordingPolicy.remainingBytes || 0,
+    });
+    statsTimer = setInterval(() => {
+      if (!session.authenticated || session.procs.size === 0 || session.bytesReceived === 0) return;
+      const now = Date.now();
+      const seconds = Math.max((now - session.lastStatsTime) / 1000, 0.001);
+      const bitrate = Math.round((session.bytesReceived * 8) / seconds / 1000);
+      send(session, { type: 'stats', bitrate });
+      session.bytesReceived = 0;
+      session.lastStatsTime = now;
+    }, 2000);
+  };
+
+  const authTimer = setTimeout(() => {
+    if (!attached) ws.close(4403, 'Authentication timeout');
+  }, 10000);
+
+  // Ticket path: the single-use ticket minted by POST
+  // /api/broadcast/sessions authenticates at attach time.
+  const ticket = parsed.searchParams.get('ticket') || '';
+  if (ticket) {
+    const uid = sessionStore.verifyTicket(sessionId, ticket);
+    if (!uid) {
+      clearTimeout(authTimer);
+      ws.close(4401, 'Invalid or expired connection ticket');
+      return;
+    }
+    attach(uid, null);
+  }
 
   ws.on('message', async (data, isBinary) => {
-    if (isBinary) {
-      if (!session.authenticated) return;
-      session.bytesReceived += data.length;
-      if (!session.initSegment) session.initSegment = data;
-      for (const proc of session.procs.values()) {
-        if (proc.stdin.writable) proc.stdin.write(data);
+    if (!attached) {
+      // Pre-auth: the only acceptable message is the auth handshake.
+      // Binary and anything else is dropped; a wrong token closes the socket.
+      if (isBinary) return;
+      let msg;
+      try { msg = JSON.parse(data.toString()); } catch { return; }
+      if (msg.type !== 'auth') {
+        ws.close(4401, 'Authentication required');
+        return;
       }
-      if (session.recordingProc?.stdin?.writable) session.recordingProc.stdin.write(data);
+      const token = String(msg.token || '');
+      const auth = await verifyToken(token);
+      const record = sessionStore.get(sessionId);
+      if (!auth || !record || record.ownerUid !== auth.uid) {
+        ws.close(4401, 'Authentication failed');
+        return;
+      }
+      session.recordingPolicy = await getRecordingPolicy(token);
+      session.cloudRecordingAllowed = Boolean(session.recordingPolicy.allowed && isS3Enabled);
+      attach(auth.uid, token);
+      return;
+    }
+
+    if (isBinary) {
+      if (!session.authenticated || session.ws !== ws) return;
+      session.bytesReceived += data.length;
+      if (session.awaitingInit || !session.initSegment) {
+        // First chunk of a (re)started encoder: the new init segment +
+        // keyframe. It becomes the segment late-joining processes get.
+        session.initSegment = data;
+        session.awaitingInit = false;
+      }
+      for (const proc of session.procs.values()) {
+        if (!proc.stdin.writable) continue;
+        if (proc.stdin.writableLength > SERVER_WRITE_HIGH_WATERMARK) {
+          session.droppedChunks++;
+          if (session.droppedChunks % 50 === 0) {
+            send(session, { type: 'backpressure', droppedChunks: session.droppedChunks });
+          }
+          continue;
+        }
+        proc.stdin.write(data);
+      }
+      if (session.recordingProc?.stdin?.writable) {
+        if (session.recordingProc.stdin.writableLength <= SERVER_WRITE_HIGH_WATERMARK) {
+          session.recordingProc.stdin.write(data);
+        }
+      }
       return;
     }
 
     let msg;
     try { msg = JSON.parse(data.toString()); } catch { return; }
-
-    if (!session.authenticated) {
-      const token = String(msg.token || '');
-      const auth = msg.type === 'auth' ? await verifyToken(token) : null;
-      if (!auth) {
-        ws.close(1008, 'Authentication failed');
-        return;
-      }
-      const policy = await getRecordingPolicy(token);
-      session.authenticated = true;
-      session.authToken = token;
-      session.userId = auth.uid;
-      session.cloudRecordingAllowed = Boolean(policy.allowed && isS3Enabled);
-      send(session, {
-        type: 'authenticated',
-        reconnectGraceMs: graceMs,
-        cloudRecordingEnabled: session.cloudRecordingAllowed,
-        cloudStorageConfigured: Boolean(policy.storageConfigured),
-        cloudRemainingBytes: policy.remainingBytes || 0,
-      });
-      return;
-    }
 
     if (msg.type === 'start' || msg.type === 'update_destinations') {
       const next = Array.isArray(msg.destinations) ? msg.destinations : [];
@@ -470,11 +813,32 @@ wss.on('connection', (ws, req) => {
         const prev = session.destinations.get(dest.id);
         const changed = !prev || prev.streamKey !== dest.streamKey || prev.serverUrl !== dest.serverUrl;
         session.destinations.set(dest.id, dest);
-        if (changed && session.procs.has(dest.id)) stopDestination(session, dest.id);
+        if (changed && session.procs.has(dest.id)) {
+          // stopDestination drops the destination record; re-add it —
+          // the destination is still part of this broadcast.
+          stopDestination(session, dest.id);
+          session.destinations.set(dest.id, dest);
+        }
         if (!session.procs.has(dest.id)) spawnDestination(session, dest);
       }
       if (msg.type === 'start') startArchive(session);
       send(session, { type: 'destinations_updated', count: session.destinations.size });
+    } else if (msg.type === 'resume') {
+      // The director is back after a drop and the relay had cut the feed
+      // over to standby (or the encoder restarted): restart every feed
+      // process so the resumed stream decodes from a fresh init segment +
+      // keyframe, and rotate the cloud archive so the new header lands in
+      // a fresh file. The next binary chunk becomes the new init segment.
+      if (!session.hadConnection) return;
+      stopStandby(session);
+      session.initSegment = null;
+      session.awaitingInit = true;
+      for (const dest of Array.from(session.destinations.values())) {
+        killFeedProc(session, dest.id);
+        spawnDestination(session, dest);
+      }
+      rotateArchive(session);
+      send(session, { type: 'resumed' });
     } else if (msg.type === 'retry_destination') {
       const dest = session.destinations.get(msg.destId);
       if (dest) {
@@ -489,10 +853,25 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
-    clearInterval(statsTimer);
-    if (session.ws === ws) session.ws = null;
-    session.authenticated = false;
+    clearTimeout(authTimer);
+    if (statsTimer) clearInterval(statsTimer);
+    if (!attached) return;
+    // Only the socket that currently owns the session may arm standby /
+    // destroy timers. A socket replaced by a rejoin must not kill the
+    // session its replacement is now feeding.
+    const wasCurrent = session.ws === ws;
+    if (wasCurrent) {
+      session.ws = null;
+      session.authenticated = false;
+    }
+    if (!wasCurrent) return;
     if (!sessions.has(session.id)) return;
+    // Keep the RTMP outputs alive with a standby slate while the director
+    // reconnects (short delay so a sub-second blip never swaps the feed),
+    // and hold the session for the full reconnect grace period.
+    if (session.procs.size > 0 && !session.standbyActive && !session.standbyTimer) {
+      session.standbyTimer = setTimeout(() => startStandby(session), standbyDelayMs);
+    }
     session.cleanupTimer = setTimeout(() => void destroySession(session), graceMs);
     console.log(`Relay session ${session.id} detached; holding RTMP outputs for ${graceMs}ms`);
   });
@@ -508,6 +887,6 @@ try {
 
 server.listen(port, '0.0.0.0', () => {
   console.log(
-    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; cloudDvr=${isS3Enabled}`,
+    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; standbyDelay=${standbyDelayMs}ms; cloudDvr=${isS3Enabled}`,
   );
 });

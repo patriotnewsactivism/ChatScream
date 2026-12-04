@@ -1,0 +1,261 @@
+/**
+ * Layer model for the compositor (ChatScream Assembly Bible Phase 1, item 2).
+ *
+ * The renderer turns a frame's inputs (active scene or legacy layout +
+ * live media elements) into an ordered list of `RenderLayer`s. Both
+ * backends — Canvas 2D and WebGL — draw from this list, so layer ordering,
+ * cropping, scaling, positioning, rotation and opacity behave identically
+ * whichever backend is active.
+ *
+ * A layer's drawable is a live media element (video/image). The renderer
+ * never re-creates elements per frame; it only reads them from the asset
+ * cache / the component-owned camera, screen and media elements.
+ */
+
+import { LayoutMode } from '../../types';
+import type { Scene, SceneSource } from '../../types';
+
+export type LayerKind = 'camera' | 'screen' | 'image' | 'video' | 'text';
+
+export interface RenderLayer {
+  /** Stable id of the source this layer came from. */
+  id: string;
+  kind: LayerKind;
+  /** Drawable element. Null for text layers (drawn from `text`). */
+  element: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | null;
+  /** Destination rect in output pixels. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Draw order: ascending zIndex, ties broken by source order. */
+  zIndex: number;
+  /** 0..1. */
+  opacity: number;
+  /** Clockwise rotation in degrees about the layer center. */
+  rotation: number;
+  /** Crop insets in source pixels; applied before scaling. */
+  crop: { top: number; bottom: number; left: number; right: number } | null;
+  /** Cover-fit the source into the dest rect (camera/screen). */
+  cover: boolean;
+  /** Horizontally mirror the source (camera mirror mode). */
+  mirror: boolean;
+  /** Text content for `text` layers. */
+  text?: string;
+  /** Font size in px for `text` layers. */
+  fontSize?: number;
+}
+
+export interface LayerInputs {
+  scene: Scene | null | undefined;
+  layout: LayoutMode;
+  /** Live element bound to the camera stream (component-owned). */
+  cameraElement: HTMLVideoElement | null;
+  /** Live element bound to the screen-share stream (component-owned). */
+  screenElement: HTMLVideoElement | null;
+  /** Live element for the legacy main video file (component-owned). */
+  mediaElement: HTMLVideoElement | null;
+  hasMediaUrl: boolean;
+  hasScreenStream: boolean;
+  /** Resolve a cached image element for a URL (asset cache). */
+  resolveImage: (url: string | undefined) => HTMLImageElement | null;
+  /** Resolve a cached video element for a URL (asset cache). */
+  resolveVideo: (url: string | undefined) => HTMLVideoElement | null;
+  mirrorCamera: boolean;
+}
+
+/**
+ * Cover-fit: scale a source of `srcW` x `srcH` to fill `dstW` x `dstH`,
+ * returning the drawn size and the offset that centers it.
+ */
+export function coverFit(
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+): { drawnW: number; drawnH: number; offsetX: number; offsetY: number } {
+  const w = srcW > 0 ? srcW : dstW;
+  const h = srcH > 0 ? srcH : dstH;
+  const scale = Math.max(dstW / w, dstH / h);
+  const drawnW = w * scale;
+  const drawnH = h * scale;
+  return { drawnW, drawnH, offsetX: (dstW - drawnW) / 2, offsetY: (dstH - drawnH) / 2 };
+}
+
+function sourceToLayer(
+  source: SceneSource,
+  inputs: LayerInputs,
+): RenderLayer | null {
+  const base = {
+    id: source.id,
+    x: source.x,
+    y: source.y,
+    width: source.width,
+    height: source.height,
+    zIndex: source.zIndex,
+    opacity: source.opacity,
+    rotation: source.rotation ?? 0,
+    crop: source.crop ?? null,
+    mirror: false,
+    cover: false,
+  };
+  switch (source.type) {
+    case 'camera':
+      return {
+        ...base,
+        kind: 'camera',
+        element: inputs.cameraElement,
+        cover: true,
+        mirror: inputs.mirrorCamera,
+      };
+    case 'screen':
+      return { ...base, kind: 'screen', element: inputs.screenElement, cover: true };
+    case 'image':
+      return { ...base, kind: 'image', element: inputs.resolveImage(source.url) };
+    case 'video':
+      return { ...base, kind: 'video', element: inputs.resolveVideo(source.url) };
+    case 'text':
+      return {
+        ...base,
+        kind: 'text',
+        element: null,
+        text: source.name ?? 'Scene Text',
+        fontSize: source.height,
+      };
+    default:
+      // audio / browser / guest sources have no canvas drawable yet.
+      return null;
+  }
+}
+
+/**
+ * Build the ordered draw list for one frame. Scene mode wins when a scene
+ * is active; otherwise the legacy layout modes produce their layers.
+ * Invisible sources are dropped; layers sort by zIndex ascending.
+ */
+export function buildContentLayers(inputs: LayerInputs, outputW: number, outputH: number): RenderLayer[] {
+  const { scene } = inputs;
+  if (scene) {
+    const layers: RenderLayer[] = [];
+    for (const source of scene.sources) {
+      if (!source.isVisible) continue;
+      const layer = sourceToLayer(source, inputs);
+      if (layer) layers.push(layer);
+    }
+    return layers.sort((a, b) => a.zIndex - b.zIndex);
+  }
+
+  // Legacy layout mode.
+  const w = outputW;
+  const h = outputH;
+  const cam: RenderLayer = {
+    id: 'legacy-camera',
+    kind: 'camera',
+    element: inputs.cameraElement,
+    x: 0,
+    y: 0,
+    width: w,
+    height: h,
+    zIndex: 1,
+    opacity: 1,
+    rotation: 0,
+    crop: null,
+    cover: true,
+    mirror: inputs.mirrorCamera,
+  };
+  const contentElement = inputs.hasMediaUrl
+    ? inputs.mediaElement
+    : inputs.hasScreenStream
+      ? inputs.screenElement
+      : null;
+  const contentKind: LayerKind = inputs.hasMediaUrl ? 'video' : 'screen';
+  const content = (x: number, y: number, cw: number, ch: number, zIndex: number): RenderLayer => ({
+    id: 'legacy-content',
+    kind: contentKind,
+    element: contentElement,
+    x,
+    y,
+    width: cw,
+    height: ch,
+    zIndex,
+    opacity: 1,
+    rotation: 0,
+    crop: null,
+    cover: true,
+    mirror: false,
+  });
+
+  switch (inputs.layout) {
+    case LayoutMode.FULL_CAM:
+      return contentElement ? [content(0, 0, w, h, 0), cam] : [cam];
+    case LayoutMode.FULL_SCREEN:
+      return contentElement ? [content(0, 0, w, h, 0)] : [cam];
+    case LayoutMode.SPLIT:
+      return contentElement
+        ? [content(0, 0, w / 2, h, 0), { ...cam, x: w / 2, width: w / 2 }]
+        : [{ ...cam, x: w / 2, width: w / 2 }];
+    case LayoutMode.PIP: {
+      const pipW = w * 0.25;
+      const pipH = h * 0.25;
+      const layers: RenderLayer[] = [];
+      if (contentElement) layers.push(content(0, 0, w, h, 0));
+      layers.push({ ...cam, x: w - pipW - 30, y: h - pipH - 30, width: pipW, height: pipH });
+      return layers;
+    }
+    case LayoutMode.NEWSROOM: {
+      const screenW = w * 0.55;
+      const screenH = h * 0.55;
+      const camW = w * 0.35;
+      const camH = h * 0.35;
+      const layers: RenderLayer[] = [];
+      if (contentElement) layers.push(content(50, 80, screenW, screenH, 0));
+      layers.push({ ...cam, x: w - camW - 50, y: h - camH - 50, width: camW, height: camH });
+      return layers;
+    }
+    case LayoutMode.PORTRAIT:
+    default:
+      return contentElement ? [content(0, 0, w, h, 0)] : [cam];
+  }
+}
+
+/**
+ * Apply a layer's transform to a 2D context (translate to center, rotate,
+ * translate back) and return the source rect after cropping. The caller
+ * draws the element inside the save/restore pair this opens.
+ *
+ * Returns null when the element has no usable size (caller should draw a
+ * placeholder or skip).
+ */
+export function beginLayerTransform(
+  ctx: CanvasRenderingContext2D,
+  layer: RenderLayer,
+): { sx: number; sy: number; sw: number; sh: number } | null {
+  const el = layer.element;
+  if (!el) return null;
+  // Video reports videoWidth/Height; images naturalWidth/Height; a canvas
+  // element reports width/height.
+  const naturalW =
+    el instanceof HTMLVideoElement
+      ? el.videoWidth || el.clientWidth
+      : (el as HTMLImageElement).naturalWidth || (el as HTMLCanvasElement).width;
+  const naturalH =
+    el instanceof HTMLVideoElement
+      ? el.videoHeight || el.clientHeight
+      : (el as HTMLImageElement).naturalHeight || (el as HTMLCanvasElement).height;
+  if (!naturalW || !naturalH) return null;
+
+  const crop = layer.crop ?? { top: 0, bottom: 0, left: 0, right: 0 };
+  const sx = Math.min(crop.left, naturalW - 1);
+  const sy = Math.min(crop.top, naturalH - 1);
+  const sw = Math.max(1, naturalW - sx - crop.right);
+  const sh = Math.max(1, naturalH - sy - crop.bottom);
+
+  ctx.save();
+  ctx.globalAlpha = layer.opacity;
+  if (layer.rotation) {
+    ctx.translate(layer.x + layer.width / 2, layer.y + layer.height / 2);
+    ctx.rotate((layer.rotation * Math.PI) / 180);
+    ctx.translate(-(layer.x + layer.width / 2), -(layer.y + layer.height / 2));
+  }
+  return { sx, sy, sw, sh };
+}

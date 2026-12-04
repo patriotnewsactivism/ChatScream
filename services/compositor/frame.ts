@@ -1,0 +1,57 @@
+/**
+ * One frame's worth of inputs for the compositor renderer.
+ *
+ * The renderer is framework-agnostic: React (via CanvasCompositor) resolves
+ * live media elements and hands the renderer a plain snapshot each time
+ * props change. The renderer keeps only render-owned mutable state
+ * (transition progress, ticker position) itself.
+ */
+
+import type { BrandingSettings, LayoutMode, Scene } from '../../types';
+import type { ScreamAlert } from '../chatScreamer';
+import type { GraphicsState } from '../../components/GraphicsOverlay';
+
+export interface FrameMedia {
+  /** Live element bound to the camera stream. */
+  camera: HTMLVideoElement | null;
+  /** Live element bound to the screen-share stream. */
+  screen: HTMLVideoElement | null;
+  /** Live element for the legacy main video file. */
+  media: HTMLVideoElement | null;
+  /** Custom template background image (may be loading). */
+  background: HTMLImageElement | null;
+  /** Branding logo image (may be loading). */
+  logo: HTMLImageElement | null;
+  /** Legacy overlay image. */
+  overlay: HTMLImageElement | null;
+}
+
+export interface FrameState {
+  layout: LayoutMode;
+  scene: Scene | null | undefined;
+  branding: BrandingSettings;
+  activeScream: ScreamAlert | null | undefined;
+  nowPlaying: string | null | undefined;
+  graphics: GraphicsState | null | undefined;
+  showWatermark: boolean;
+  mirrorCamera: boolean;
+  /** A legacy main video URL is active. */
+  hasMediaUrl: boolean;
+  /** A screen-share stream is active. */
+  hasScreenStream: boolean;
+  media: FrameMedia;
+  /** Resolve a cached image element for a URL (asset cache). */
+  resolveImage: (url: string | undefined) => HTMLImageElement | null;
+  /** Resolve a cached video element for a URL (asset cache). */
+  resolveVideo: (url: string | undefined) => HTMLVideoElement | null;
+}
+
+/** Mutable render-owned state that persists across frames. */
+export interface OverlayRuntime {
+  /** Horizontal scroll position of the news ticker, in px. */
+  tickerX: number;
+}
+
+export function createOverlayRuntime(outputWidth: number): OverlayRuntime {
+  return { tickerX: outputWidth };
+}

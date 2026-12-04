@@ -1,6 +1,7 @@
 import { Destination, StreamConfig } from '../types';
 import { StreamingPipeline, StreamingMode, PipelineState } from './streamingPipeline';
-import { DestinationRouter } from './destinationRouter';
+import { DestinationRouter, BroadcastStatus } from './destinationRouter';
+import { validateProgramStream } from './streaming/broadcastValidation';
 import { streamEnforcement, EnforcementResult } from './streamEnforcement';
 import type { PlanTier } from './stripe';
 import { captureException } from './sentry';
@@ -35,14 +36,21 @@ export class RTMPSender {
   private stream: MediaStream | null = null;
   private statusUpdater: StatusUpdate;
   private monitoringInterval: number | null = null;
+  /** In-flight connect; a second connect while one is starting shares it. */
+  private connectPromise: Promise<void> | null = null;
+  /** Server-owned relay session id of the current (or just-ended) broadcast. */
+  private lastSessionId = '';
+  private onBroadcastStatus: ((status: BroadcastStatus) => void) | null = null;
 
   constructor(
     statusUpdater: StatusUpdate,
     config: RTMPSenderConfig,
     onStats?: (stats: { bitrate: number }) => void,
+    onBroadcastStatus?: (status: BroadcastStatus) => void,
   ) {
     this.statusUpdater = statusUpdater;
     this.config = config;
+    this.onBroadcastStatus = onBroadcastStatus || null;
 
     // Initialize pipeline with state change callback
     this.pipeline = new StreamingPipeline((state: PipelineState) => {
@@ -56,6 +64,7 @@ export class RTMPSender {
         this.statusUpdater(destId, status);
       },
       onStats,
+      (status) => this.onBroadcastStatus?.(status),
     );
 
     console.log('⚙️ Enhanced RTMPSender initialized:', {
@@ -65,9 +74,69 @@ export class RTMPSender {
   }
 
   /**
-   * Connect to destinations with full enforcement
+   * Connect to destinations with full enforcement.
+   *
+   * Idempotent: a second call while a connect is in flight returns the
+   * same promise, and a call while already live is a no-op returning the
+   * existing session — it never starts a second broadcast. Refuses to
+   * start when the program stream has no functioning video or audio track.
    */
-  public async connect(stream: MediaStream, destinations: Destination[]): Promise<void> {
+  public connect(
+    stream: MediaStream,
+    destinations: Destination[],
+    options: { rejoinSessionId?: string } = {},
+  ): Promise<void> {
+    if (this.connectPromise) return this.connectPromise;
+    if (this.isConnected()) return Promise.resolve();
+    this.connectPromise = this.connectInner(stream, destinations, options).finally(() => {
+      this.connectPromise = null;
+    });
+    return this.connectPromise;
+  }
+
+  /** Rejoin an existing live broadcast session by id (new ticket, same feed). */
+  public rejoin(sessionId: string, stream: MediaStream, destinations: Destination[]): Promise<void> {
+    return this.connect(stream, destinations, { rejoinSessionId: sessionId });
+  }
+
+  /** Relay session id of the current (or most recent) broadcast. */
+  public getSessionId(): string {
+    return this.lastSessionId || this.router.getSessionId();
+  }
+
+  /**
+   * Apply a quality-step encoder bitrate (Assembly Bible Phase 1, item 5).
+   * Delegates to the router's controlled restart: the session, socket and
+   * destinations survive; only the encoder (and the relay's per-destination
+   * feed processes) restart. Returns false when the bitrate could only be
+   * staged — caller should retry once the broadcast is live again.
+   */
+  public applyQuality(videoBitrateBps: number): boolean {
+    return this.router.applyEncoderBitrate(videoBitrateBps);
+  }
+
+  /** Stage the encoder bitrate for the next broadcast start (pre-route). */
+  public setEncoderBitrate(videoBitrateBps: number): void {
+    this.router.setEncoderBitrate(videoBitrateBps);
+  }
+
+  /** Real broadcast health, derived from relay feedback (see DestinationRouter). */
+  public getBroadcastStatus(): BroadcastStatus {
+    return this.router.getBroadcastStatus();
+  }
+
+  private async connectInner(
+    stream: MediaStream,
+    destinations: Destination[],
+    options: { rejoinSessionId?: string },
+  ): Promise<void> {
+    // Validate the program stream before any pipeline or socket work: a
+    // broadcast with no functioning video or audio must fail fast, loudly.
+    const validation = validateProgramStream(stream);
+    if (!validation.ok) {
+      throw new Error(`Cannot start broadcast: ${validation.issues.join(' ')}`);
+    }
+
     if (this.stream) await this.disconnect();
 
     this.stream = stream;
@@ -137,7 +206,8 @@ export class RTMPSender {
         throw new Error('Failed to get processed stream from pipeline');
       }
 
-      await this.router.route(processedStream, split.allowed);
+      await this.router.route(processedStream, split.allowed, options);
+      this.lastSessionId = this.router.getSessionId();
 
       // Step 5: Register active enforcement
       streamEnforcement.registerActiveStream(this.config.userId, {
@@ -165,11 +235,12 @@ export class RTMPSender {
         plan: this.config.userPlan,
       });
 
-      // Only mark destinations that haven't already been confirmed live as error
-      // This preserves the state of destinations that are already streaming successfully
+      // Per-destination isolation: a failure in one destination must not
+      // mark the others failed. Only mark destinations the relay has not
+      // confirmed live as error; live ones keep streaming.
       this.destinations.forEach((dest) => {
-        // Don't clobber 'live' destinations — the pipeline error may be for a different destination
-        this.statusUpdater(dest.id, dest.status === 'live' ? 'live' : 'error');
+        if (this.router.getDestinationStatus(dest.id) === 'live') return;
+        this.statusUpdater(dest.id, 'error');
       });
 
       throw error;
