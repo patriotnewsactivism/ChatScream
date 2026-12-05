@@ -1,3 +1,27 @@
+/**
+ * recordingManager — programmatic recording control (local, cloud, or both).
+ *
+ * Assembly Bible Phase 3, item 13: the old implementation kept every
+ * MediaRecorder chunk in an in-memory array and built one giant Blob at
+ * stop time, and its "cloud upload" only set a fake URL. This version:
+ *
+ * - Streams chunks straight into IndexedDB (recordingChunkStore) as they
+ *   arrive — memory stays flat for long recordings.
+ * - Local save streams the stored chunks out through the File System
+ *   Access API (no whole-file Blob).
+ * - Cloud save uploads the stored chunks to the relay in bounded parts
+ *   (POST /recordings/upload), where they are reassembled, exported to
+ *   standardized MP4/H.264/AAC and registered — no giant Blob anywhere.
+ */
+
+import { getCurrentSessionToken } from './backend';
+import {
+  recordingChunkStore,
+  type RecordingSession,
+} from './recordingChunkStore';
+import { exportSessionToFile, buildRecordingFileName } from './recordingExport';
+import { getRelayBaseUrl } from './recordingService';
+
 export interface Recording {
   id: string;
   userId: string;
@@ -15,6 +39,9 @@ export interface Recording {
   videoCodec: string;
   status: 'recording' | 'processing' | 'completed' | 'failed';
   storageUrl?: string;
+  storageKey?: string;
+  /** IndexedDB chunk-session id holding this recording's chunks. */
+  chunkSessionId?: string;
   thumbnailUrl?: string;
   destinations: string[];
   metadata: RecordingMetadata;
@@ -48,6 +75,9 @@ export interface RecordingConfig {
   autoSplitDuration?: number;
 }
 
+/** Bytes per cloud-upload part (5 MB): bounded, resumable, streamable. */
+export const CLOUD_UPLOAD_PART_BYTES = 5 * 1024 * 1024;
+
 const DEFAULT_CONFIG: RecordingConfig = {
   enabled: true,
   format: 'mp4',
@@ -69,7 +99,7 @@ export class RecordingManager {
   private config: RecordingConfig;
   private recordingInterval: number | null = null;
   private mediaRecorder: MediaRecorder | null = null;
-  private recordedChunks: Blob[] = [];
+  private chunkSession: RecordingSession | null = null;
 
   constructor(config?: Partial<RecordingConfig>) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -146,12 +176,16 @@ export class RecordingManager {
       videoBitsPerSecond: this.config.bitrate * 1000,
     });
 
-    this.recordedChunks = [];
+    // Persistent chunk session: chunks stream to IndexedDB, never to RAM.
+    this.chunkSession = await recordingChunkStore.createSession(mimeType);
+    recording.chunkSessionId = this.chunkSession.id;
 
     this.mediaRecorder.ondataavailable = (event) => {
-      if (event.data.size > 0) {
-        this.recordedChunks.push(event.data);
+      if (event.data.size > 0 && this.chunkSession) {
         recording.fileSize += event.data.size;
+        void recordingChunkStore.appendChunk(this.chunkSession.id, event.data).catch((error) => {
+          console.warn('Recording chunk persist failed:', error);
+        });
       }
     };
 
@@ -247,19 +281,25 @@ export class RecordingManager {
     console.log('📦 Finalizing recording:', recordingId);
 
     try {
-      const blob = new Blob(this.recordedChunks, {
-        type: this.getMimeType(this.config.format),
-      });
-
-      recording.fileSize = blob.size;
+      const session = this.chunkSession;
+      this.chunkSession = null;
+      if (!session) throw new Error('Recording chunk session is missing.');
+      await recordingChunkStore.markComplete(session.id, recording.duration);
+      const stored = await recordingChunkStore.getSession(session.id);
+      if (stored) recording.fileSize = stored.totalBytes;
 
       if (this.config.saveToLocal) {
-        await this.saveToLocal(blob, recording);
+        await this.saveToLocal(session, recording);
       }
 
       if (this.config.saveToCloud) {
-        await this.uploadToCloud(blob, recording);
+        await this.uploadToCloud(session, recording);
       }
+
+      // Every requested destination consumed the stored chunks; the
+      // session can be deleted. A failed finalize keeps them for recovery.
+      await recordingChunkStore.deleteSession(session.id).catch(() => {});
+      recording.chunkSessionId = undefined;
 
       recording.status = 'completed';
       console.log('✅ Recording finalized:', recordingId);
@@ -267,48 +307,105 @@ export class RecordingManager {
       console.error('❌ Failed to finalize recording:', error);
       recording.status = 'failed';
     }
-
-    this.recordedChunks = [];
   }
 
-  private async saveToLocal(blob: Blob, recording: Recording): Promise<void> {
+  private async saveToLocal(session: RecordingSession, recording: Recording): Promise<void> {
     console.log('💾 Saving recording to local storage...');
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.style.display = 'none';
-    a.href = url;
-    a.download = `${recording.title.replace(/[^a-z0-9]/gi, '_')}_${recording.id}.${this.config.format}`;
-    document.body.appendChild(a);
-    a.click();
-
-    setTimeout(() => {
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, 100);
-
+    const ext = this.config.format;
+    await exportSessionToFile(session, buildRecordingFileName(
+      recording.title.replace(/[^a-z0-9]/gi, '_') || 'chatscream',
+      ext,
+    ));
     console.log('✅ Recording saved locally');
   }
 
-  private async uploadToCloud(blob: Blob, recording: Recording): Promise<void> {
+  /**
+   * Real chunked cloud upload: stored chunks stream to the relay in
+   * bounded parts (5 MB), the relay reassembles, exports MP4/H.264/AAC
+   * and registers the recording. No whole-file Blob is ever built.
+   */
+  private async uploadToCloud(session: RecordingSession, recording: Recording): Promise<void> {
     console.log('☁️ Uploading recording to cloud storage...');
 
-    const formData = new FormData();
-    formData.append('file', blob, `${recording.id}.${this.config.format}`);
-    formData.append(
-      'metadata',
-      JSON.stringify({
-        recordingId: recording.id,
-        userId: recording.userId,
-        title: recording.title,
-        duration: recording.duration,
-      }),
+    const token = getCurrentSessionToken();
+    if (!token) throw new Error('You must be signed in to save a recording to the cloud.');
+
+    const relayBase = getRelayBaseUrl();
+    const recordingId = recording.id;
+    const stored = await recordingChunkStore.getSession(session.id);
+    if (!stored) throw new Error('Recording chunk session is missing.');
+
+    // Resume support: ask the relay which parts it already has.
+    let uploadedParts = new Set<number>();
+    try {
+      const res = await fetch(
+        `${relayBase}/recordings/upload?recordingId=${encodeURIComponent(recordingId)}&action=parts`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        uploadedParts = new Set<number>(Array.isArray(data.parts) ? data.parts : []);
+      }
+    } catch {
+      uploadedParts = new Set<number>();
+    }
+
+    let part = 0;
+    let partBytes = 0;
+    let current: Blob[] = [];
+    const flushPart = async () => {
+      if (current.length === 0) return;
+      const blob = new Blob(current, { type: stored.mimeType });
+      current = [];
+      const index = part;
+      part += 1;
+      if (uploadedParts.has(index)) return; // already on the relay
+      const response = await fetch(
+        `${relayBase}/recordings/upload?recordingId=${encodeURIComponent(recordingId)}&part=${index}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+          body: blob,
+        },
+      );
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`Cloud upload part ${index} failed (${response.status}): ${detail}`);
+      }
+    };
+
+    await recordingChunkStore.streamChunks(session.id, async (chunk) => {
+      current.push(chunk);
+      partBytes += chunk.size;
+      if (partBytes >= CLOUD_UPLOAD_PART_BYTES) {
+        await flushPart();
+        partBytes = 0;
+      }
+    });
+    await flushPart();
+
+    const complete = await fetch(
+      `${relayBase}/recordings/upload?recordingId=${encodeURIComponent(recordingId)}&action=complete&totalParts=${part}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          totalParts: part,
+          title: recording.title,
+          durationSeconds: recording.duration,
+        }),
+      },
     );
+    const result = await complete.json().catch(() => ({}));
+    if (!complete.ok) {
+      throw new Error(result.message || `Cloud upload finalize failed (${complete.status}).`);
+    }
 
-    recording.storageUrl = `https://storage.chatscream.com/recordings/${recording.userId}/${recording.id}.${this.config.format}`;
-    recording.thumbnailUrl = `https://storage.chatscream.com/thumbnails/${recording.userId}/${recording.id}.jpg`;
+    recording.storageKey = result.storageKey;
+    recording.storageUrl = result.url || `https://storage.chatscream.com/recordings/${recording.userId}/${recording.id}.mp4`;
+    recording.thumbnailUrl = undefined;
 
-    console.log('✅ Recording uploaded to cloud');
+    console.log('✅ Recording uploaded to cloud:', result.storageKey);
   }
 
   public getRecording(recordingId: string): Recording | null {
@@ -338,6 +435,13 @@ export class RecordingManager {
     }
 
     this.recordings.delete(recordingId);
+    if (recording.chunkSessionId) {
+      await recordingChunkStore.deleteSession(recording.chunkSessionId).catch(() => {});
+    }
+    if (this.chunkSession) {
+      await recordingChunkStore.deleteSession(this.chunkSession.id).catch(() => {});
+      this.chunkSession = null;
+    }
     console.log('🗑️ Recording deleted:', recordingId);
     return { success: true };
   }

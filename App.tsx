@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, FC } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, FC } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Destination,
@@ -33,6 +33,7 @@ import {
 import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useScenes } from './hooks/useScenes';
+import { useRundown } from './hooks/useRundown';
 import { sourceRegistry } from './services/sourceRegistry';
 import { setNativeBroadcastLive } from './services/nativeBridge';
 import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
@@ -52,6 +53,12 @@ import CloudBroadcastPanel from './components/CloudBroadcastPanel';
 import MusicPlayer from './components/MusicPlayer';
 import SceneSelector from './components/SceneSelector';
 import GraphicsOverlay, { defaultGraphicsState, GraphicsState } from './components/GraphicsOverlay';
+import type { GraphicsEngineState } from './services/graphics/types';
+import {
+  createEngineState,
+  loadEngineState,
+  saveEngineState,
+} from './services/graphics/storage';
 import ResourceHealthBar from './components/ResourceHealthBar';
 import VideoTransportBar from './components/VideoTransportBar';
 import PWAInstallPrompt from './components/PWAInstallPrompt';
@@ -59,11 +66,26 @@ import EvidenceMarkerPanel from './components/EvidenceMarkerPanel';
 import LegalOverlays from './components/LegalOverlays';
 import type { LegalCitation } from './components/LegalOverlays';
 import PostStreamPanel from './components/PostStreamPanel';
+import RundownPanel from './components/RundownPanel';
 import StreamScheduler from './components/StreamScheduler';
 import { RTMPSender } from './services/RTMPSender';
-import type { BroadcastStatus } from './services/destinationRouter';
+import type { BroadcastStatus, RecordingEvent } from './services/destinationRouter';
+import { registerRecording, registerRecoveredRecording } from './services/recordingService';
 import { validateProgramStream } from './services/streaming/broadcastValidation';
-import { ClipBuffer } from './services/clipBuffer';
+import { ClipBuffer, DEFAULT_CLIP_BUFFER_SECONDS } from './services/clipBuffer';
+import ProToolsPanel from './components/ProToolsPanel';
+import { postTeleprompterCommand } from './services/teleprompter';
+import {
+  DEFAULT_CHROMA_KEY,
+  type ChromaKeySettings,
+} from './services/compositor/chromaKey';
+import {
+  DEFAULT_CAPTION_GRAPHICS,
+  type CaptionGraphicsSettings,
+} from './services/captionGraphics';
+import type { DualFormatId } from './services/dualFormat';
+import type { DirectorCommand } from './services/remoteDirector';
+import { computeTallyStates, tallyToGuestAction, type TallyState } from './services/tally';
 import {
   GuestHostService,
   GuestConnection,
@@ -95,6 +117,11 @@ import {
   type AIModeratorUsage,
 } from './services/aiModeratorService';
 import { getCurrentSessionToken } from './services/backend';
+import { importMediaFiles, loadLibraryAssets, blobToObjectUrl } from './services/mediaLibrary';
+import {
+  deleteMedia as deleteLibraryMedia,
+  getMedia as getLibraryMedia,
+} from './services/mediaStore';
 import {
   Settings,
   Layers,
@@ -178,9 +205,29 @@ const App: FC = () => {
 
   // Switcher: program/preview multiview
   const [multiviewEnabled, setMultiviewEnabled] = useState(false);
+  const previewCanvasRef = useRef<CanvasRef | null>(null);
+
+  // Phase 3, item 14 — professional production tools
+  const [chromaKey, setChromaKey] = useState<ChromaKeySettings>(DEFAULT_CHROMA_KEY);
+  const [captionGraphics, setCaptionGraphics] =
+    useState<CaptionGraphicsSettings>(DEFAULT_CAPTION_GRAPHICS);
+  const [activeFormat, setActiveFormat] = useState<DualFormatId>('landscape');
+  const [replayBufferSeconds, setReplayBufferSeconds] = useState(DEFAULT_CLIP_BUFFER_SECONDS);
+  /** Source id cued on preview by the multiview wall / remote director. */
+  const [previewSourceId, setPreviewSourceId] = useState<string | null>(null);
 
   // Graphics/scoreboard overlay state
   const [graphicsState, setGraphicsState] = useState<GraphicsState>(defaultGraphicsState);
+
+  // Graphics engine (Phase 3, item 12): editable items + branding kits.
+  // Loaded once from localStorage; every change is persisted so a show's
+  // graphics survive a reload.
+  const [engineGraphics, setEngineGraphics] = useState<GraphicsEngineState>(
+    () => loadEngineState() ?? createEngineState(),
+  );
+  useEffect(() => {
+    saveEngineState(engineGraphics);
+  }, [engineGraphics]);
 
   // Resource guard — protects phones from freezing
   const resourceGuard = useResourceGuard(true);
@@ -255,6 +302,10 @@ const App: FC = () => {
   const broadcastStartingRef = useRef(false);
   const [isBroadcastStarting, setIsBroadcastStarting] = useState(false);
   const sceneLibrary = useScenes();
+  // Broadcast rundown (Phase 3, item 11): drives real scene switches
+  // through the scene library; the director can override it at any time
+  // from the scene grid.
+  const rundown = useRundown(sceneLibrary.switchScene);
   // The live scene is resolved from the library by id inside useScenes, so a
   // rename, a reorder or a delete while on air is reflected on the canvas
   // automatically — no snapshot-mirroring effect is needed here.
@@ -492,6 +543,8 @@ const App: FC = () => {
     toggleAudienceMonitor,
     setGuestVolume: setGuestChannelVolume = () => {},
     setGuestMuted: setGuestChannelMuted = () => {},
+    attachExternalStream: attachSoundboardStream = () => false,
+    detachExternalChannel: detachSoundboardChannel = () => {},
   } = useAudioPipeline({
     micStream: cameraStream,
     screenStream,
@@ -525,17 +578,33 @@ const App: FC = () => {
   // ── media fetch ────────────────────────────────────────────────────────────
 
   const fetchMedia = useCallback(async () => {
+    let serverAssets: MediaAsset[] = [];
     try {
       const data = await apiRequest<{ assets?: MediaAsset[] }>('/api/media/list', {
         token: sessionToken,
       });
-      setAssets(data?.assets || []);
+      serverAssets = data?.assets || [];
       setMediaError(null);
     } catch (e) {
       console.error(e);
       const message =
         e instanceof ApiRequestError ? e.message : 'Failed to load media assets. Please try again.';
       setMediaError(message);
+    }
+    // Rehydrate the permanent local library (IndexedDB): blobs saved by
+    // the library survive a reload, unlike the old temp object URLs.
+    // A failed server list must not hide the local library, and a failed
+    // local read must not hide the server list.
+    try {
+      const localAssets = await loadLibraryAssets();
+      for (const asset of localAssets) {
+        localObjectUrlsRef.current.set(asset.id, asset.url);
+      }
+      const localIds = new Set(localAssets.map((a) => a.id));
+      setAssets([...localAssets, ...serverAssets.filter((a) => !localIds.has(a.id))]);
+    } catch (e) {
+      console.error(e);
+      setAssets(serverAssets);
     }
   }, [sessionToken]);
 
@@ -643,6 +712,108 @@ const App: FC = () => {
     guestServiceRef.current?.sendGuestControl(guestId, action);
   };
 
+  // ── Phase 3, item 14 — tally lights + remote director ───────────────────
+
+  /** Source id currently on program (drives the red tally light). */
+  const programSourceId = useMemo(() => {
+    if (activeScene) {
+      const live = activeScene.sources.find(
+        (s) => s.isVisible && (s.type === 'camera' || s.type === 'guest' || s.type === 'screen'),
+      );
+      if (live) {
+        if (live.type === 'guest') {
+          const guestId = (live.deviceId ?? '').replace(/^guest:/, '');
+          return guestId ? `guest:${guestId}` : null;
+        }
+        return live.type;
+      }
+    }
+    if (cameraStream) return 'camera';
+    if (screenStream) return 'screen';
+    return null;
+  }, [activeScene, cameraStream, screenStream]);
+
+  /** Push tally changes to connected guest cameras (red/green/off). */
+  const lastTallySentRef = useRef<Record<string, TallyState>>({});
+  useEffect(() => {
+    const states = computeTallyStates(
+      programSourceId,
+      previewSourceId,
+      guestConnections.map((g) => `guest:${g.id}`),
+    );
+    for (const guest of guestConnections) {
+      const key = `guest:${guest.id}`;
+      if (lastTallySentRef.current[key] !== states[key]) {
+        lastTallySentRef.current[key] = states[key];
+        sendGuestControl(guest.id, tallyToGuestAction(states[key]));
+      }
+    }
+  }, [programSourceId, previewSourceId, guestConnections]);
+
+  /**
+   * Dispatch a validated remote-director command. Commands arrive only
+   * after `isDirectorCommand` validation (ProToolsPanel session); unknown
+   * payloads never reach this switch. Take / scene-select drive Director
+   * Mode's preview when it is on; outside Director Mode a scene select
+   * goes live directly (there is no separate preview to take from).
+   */
+  const handleDirectorCommand = useCallback(
+    (command: DirectorCommand) => {
+      switch (command.type) {
+        case 'take': {
+          if (director.enabled && director.previewSceneId) {
+            sceneLibrary.setActiveScene(director.previewSceneId);
+            director.setPreviewSceneId(null);
+          }
+          break;
+        }
+        case 'cut':
+          if (director.enabled) director.setTransition('cut');
+          break;
+        case 'select-scene': {
+          const scene = sceneLibrary.scenes.find((s) => s.id === command.sceneId);
+          if (!scene) break;
+          if (director.enabled) director.setPreviewSceneId(scene.id);
+          else sceneLibrary.setActiveScene(scene.id);
+          break;
+        }
+        case 'set-layout':
+          if (Object.values(LayoutMode).includes(command.layout as LayoutMode)) {
+            setLayout(command.layout as LayoutMode);
+          }
+          break;
+        case 'toggle-mic':
+          setIsMicMuted((m) => !m);
+          break;
+        case 'toggle-captions':
+          if (captionsSupported) toggleCaptions();
+          break;
+        case 'save-clip':
+          void clipBufferRef.current?.saveClip(command.seconds);
+          break;
+        case 'teleprompter':
+          postTeleprompterCommand(command.command);
+          break;
+        case 'tally':
+          if (command.state === 'preview') {
+            setPreviewSourceId(command.sourceId);
+          } else if (command.state === 'off') {
+            setPreviewSourceId((prev) => (prev === command.sourceId ? null : prev));
+          } else if (director.enabled && director.previewSceneId) {
+            // Program tally = take the cued preview scene live.
+            sceneLibrary.setActiveScene(director.previewSceneId);
+            director.setPreviewSceneId(null);
+          }
+          break;
+        case 'ping':
+          break;
+        default:
+          break;
+      }
+    },
+    [director, sceneLibrary, captionsSupported, toggleCaptions],
+  );
+
   // ── scream handler ─────────────────────────────────────────────────────────
 
   const triggerScream = (donor: string, amount: number, message: string) => {
@@ -726,18 +897,36 @@ const App: FC = () => {
   }, []);
 
   const handleMediaUpload = async (file: File, type: MediaType) => {
-    // For video and audio: play locally from device — no upload needed.
-    // This avoids uploading large files during a live stream.
+    // Video and audio: persist in the permanent local media library
+    // (IndexedDB) instead of minting a temp object URL that dies on
+    // reload. The import dedupes by content hash, probes metadata,
+    // thumbnails the file, and builds a low-res proxy for big videos.
     if (type === 'video' || type === 'audio') {
-      const localUrl = URL.createObjectURL(file);
-      const localAsset: MediaAsset = {
-        id: `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-        name: file.name,
-        url: localUrl,
-        type,
-      };
-      localObjectUrlsRef.current.set(localAsset.id, localUrl);
-      setAssets((prev) => [...prev, localAsset]);
+      const result = await importMediaFiles([file]);
+      if (result.failed.length > 0) {
+        setMediaError(result.failed[0].reason);
+        return;
+      }
+      // A duplicate is not an error: the existing library copy is the asset.
+      const item = result.imported[0] ?? result.duplicates[0];
+      if (!item) {
+        setMediaError('Failed to save media to the library. Please try again.');
+        return;
+      }
+      setAssets((prev) => {
+        if (prev.some((a) => a.id === item.id)) return prev;
+        return [...prev, { id: item.id, name: item.name, type, url: '', libraryId: item.id, persistent: true }];
+      });
+      // Mint a fresh playable URL for this session from the stored blob.
+      // (loadLibraryAssets does the same on reload.)
+      const record = await getLibraryMedia(item.id);
+      if (record) {
+        const url = blobToObjectUrl(record.blob);
+        if (url) {
+          localObjectUrlsRef.current.set(item.id, url);
+          setAssets((prev) => prev.map((a) => (a.id === item.id ? { ...a, url } : a)));
+        }
+      }
       setMediaError(null);
       return;
     }
@@ -797,6 +986,10 @@ const App: FC = () => {
       }
       URL.revokeObjectURL(localUrl);
       localObjectUrlsRef.current.delete(id);
+      // Permanent library items live in IndexedDB: remove the stored
+      // blob too, not just the in-memory asset. Harmless for ids that
+      // were never in the library (deleteMedia is a no-op there).
+      await deleteLibraryMedia(id);
       setAssets((prev) => prev.filter((a) => a.id !== id));
       setMediaError(null);
       return;
@@ -931,24 +1124,79 @@ const App: FC = () => {
         ...canvasStream.getVideoTracks(),
         ...(combinedStreamRef.current?.getAudioTracks() ?? []),
       ];
-      clipBufferRef.current = new ClipBuffer(new MediaStream(clipTracks));
+      clipBufferRef.current = new ClipBuffer(new MediaStream(clipTracks), {
+        bufferSeconds: replayBufferSeconds,
+      });
     }
     clipBufferRef.current.start();
     return () => {
       clipBufferRef.current?.stop();
       clipBufferRef.current = null;
     };
-  }, [cameraStream, screenStream]);
+  }, [cameraStream, screenStream, replayBufferSeconds]);
 
   const saveClip = () => {
     if (!clipBufferRef.current?.hasData) {
       setMobileTip('No clip data yet — start your camera first');
       return;
     }
-    clipBufferRef.current.saveClip();
+    void clipBufferRef.current.saveClip();
+  };
+
+  /** Instant-replay save: the last `seconds` of the rolling buffer. */
+  const saveReplayClip = (seconds: number) => {
+    if (!clipBufferRef.current?.hasData) {
+      setMobileTip('No clip data yet — start your camera first');
+      return;
+    }
+    void clipBufferRef.current.saveClip(seconds);
   };
 
   // ── broadcast / recording ──────────────────────────────────────────────────
+
+  /**
+   * Recording/DVR events from the relay (Assembly Bible Phase 3, item 13):
+   * crash-recovered recordings are registered with the user's own token
+   * (the relay never persists auth tokens), and instant-replay clip
+   * results are surfaced. A clip the relay could not register itself
+   * (ticket attach, no token) is registered here instead.
+   */
+  const handleRecordingEvent = useCallback((event: RecordingEvent) => {
+    if (event.type === 'cloud_recordings_recovered') {
+      void (async () => {
+        const registered: string[] = [];
+        for (const manifest of event.recordings) {
+          try {
+            await registerRecoveredRecording(manifest);
+            registered.push(manifest.recordingId);
+          } catch (error) {
+            console.warn('Recovered recording registration failed:', error);
+          }
+        }
+        if (registered.length > 0) {
+          rtmpSenderRef.current?.acknowledgeRecovered(registered);
+          setMobileTip(
+            `Recovered ${registered.length} recording${registered.length > 1 ? 's' : ''} from before the interruption.`,
+          );
+        }
+      })();
+    } else if (event.type === 'replay_clip_ready') {
+      if (!event.registered) {
+        void registerRecording({
+          id: event.recordingId,
+          title: `Instant replay clip ${new Date().toLocaleString()}`,
+          url: event.url,
+          storageKey: event.storageKey,
+          sizeBytes: event.sizeBytes,
+          durationSeconds: event.durationSeconds,
+          format: 'mp4',
+        }).catch((error) => console.warn('Replay clip registration failed:', error));
+      }
+      setMobileTip(`Instant replay clip ready — ${event.durationSeconds}s saved to your recordings.`);
+    } else if (event.type === 'replay_clip_error') {
+      setMobileTip(`Instant replay failed: ${event.message}`);
+    }
+  }, [setMobileTip]);
 
   /** Single place that builds (or reuses) the RTMP sender. */
   const ensureSender = () => {
@@ -965,6 +1213,7 @@ const App: FC = () => {
         },
         (stats) => setAppState((prev) => ({ ...prev, bitrate: stats.bitrate })),
         (status) => setBroadcastHealth(status),
+        handleRecordingEvent,
       );
     }
     return rtmpSenderRef.current;
@@ -1564,9 +1813,14 @@ const App: FC = () => {
         nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
         onTake={handleMultiviewTake}
         programCanvasRef={canvasRef}
+        previewCanvasRef={previewCanvasRef}
         compact={isMobile}
         graphics={graphicsState}
+        engineGraphics={engineGraphics}
         mirrorCamera={isMirrored}
+        chromaKey={chromaKey}
+        caption={captionsOn && captionGraphics.enabled ? caption : null}
+        captionGraphics={captionGraphics}
       />
       {/* HTML/CSS Scream Overlay over multiview */}
       <ScreamOverlay alert={activeScream} onDismiss={() => setActiveScream(null)} />
@@ -1680,9 +1934,13 @@ const App: FC = () => {
         activeScream={activeScream}
         nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
         graphics={graphicsState}
+        engineGraphics={engineGraphics}
         mirrorCamera={isMirrored}
         resolution={canvasResolution}
         frameRate={canvasFrameRate}
+        chromaKey={chromaKey}
+        caption={captionsOn && captionGraphics.enabled ? caption : null}
+        captionGraphics={captionGraphics}
       />
 
       {/* HTML/CSS Scream Overlay (replaces canvas-based rendering) */}
@@ -2151,7 +2409,7 @@ const App: FC = () => {
           />
           {/* Graphics panel on desktop sidebar */}
           <div className="border-t border-gray-700 pt-3">
-            <GraphicsOverlay state={graphicsState} onChange={setGraphicsState} />
+            <GraphicsOverlay state={graphicsState} onChange={setGraphicsState} engineState={engineGraphics} onEngineChange={setEngineGraphics} />
           </div>
           {/* Evidence Markers */}
           <div className="border-t border-gray-700 pt-3">
@@ -2177,6 +2435,10 @@ const App: FC = () => {
           <div className="border-t border-gray-700 pt-3">
             <StreamScheduler onGoLive={handleBroadcast} />
           </div>
+          {/* Broadcast Rundown / Playlist */}
+          <div className="border-t border-gray-700 pt-3">
+            <RundownPanel rundown={rundown} scenes={sceneLibrary.scenes} />
+          </div>
           <div className="border-t border-gray-700 pt-3">
             <AIModeratorPanel
               config={aiModeratorConfig}
@@ -2195,6 +2457,60 @@ const App: FC = () => {
         <ResourceHealthBar snapshot={resourceGuard} compact={isMobile} />
 
         {canvasPreview}
+
+        {/* Phase 3, item 14 — professional production tools */}
+        <ProToolsPanel
+          roomId={guestRoomId}
+          sessionToken={sessionToken}
+          cameraStream={cameraStream}
+          screenStream={screenStream}
+          guestStreams={guestConnections.map((g) => ({
+            id: g.id,
+            stream: g.stream,
+            displayName: g.displayName,
+          }))}
+          programCanvasRef={canvasRef}
+          previewCanvasRef={previewCanvasRef}
+          layout={layout}
+          scene={activeScene || null}
+          activeMediaUrl={activeImageUrl}
+          activeVideoUrl={activeVideoUrl}
+          backgroundUrl={activeBackgroundUrl}
+          videoVolume={videoVolume}
+          branding={branding}
+          showWatermark={userProfile?.subscription?.plan === 'free'}
+          activeScream={activeScream}
+          nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
+          graphics={graphicsState}
+          mirrorCamera={isMirrored}
+          caption={caption}
+          captionsOn={captionsOn}
+          captionsSupported={captionsSupported}
+          onToggleCaptions={toggleCaptions}
+          captionGraphics={captionGraphics}
+          onCaptionGraphicsChange={setCaptionGraphics}
+          chromaKey={chromaKey}
+          onChromaKeyChange={setChromaKey}
+          gpuActive={canvasRef.current?.getRendererStats()?.backend === 'webgl'}
+          bufferSeconds={replayBufferSeconds}
+          onBufferSecondsChange={setReplayBufferSeconds}
+          getBufferedSeconds={() => clipBufferRef.current?.getBufferedSeconds() ?? 0}
+          hasReplayData={clipBufferRef.current?.hasData ?? false}
+          onSaveReplayClip={saveReplayClip}
+          activeFormat={activeFormat}
+          onFormatChange={setActiveFormat}
+          programSourceId={programSourceId}
+          previewSourceId={previewSourceId}
+          onSelectSource={setPreviewSourceId}
+          attachSoundboardStream={attachSoundboardStream}
+          detachSoundboardChannel={detachSoundboardChannel}
+          onDirectorCommand={handleDirectorCommand}
+          studioState={{
+            isStreaming: appState.isStreaming,
+            sceneName: activeScene?.name ?? null,
+            layout,
+          }}
+        />
 
         {/* Video transport bar — seek, play/pause, volume for static video */}
         {activeVideoUrl && (
@@ -2230,9 +2546,18 @@ const App: FC = () => {
                 PAUSED (low memory)
               </span>
             )}
+            {appState.isStreaming && (
+              <button
+                onClick={() => rtmpSenderRef.current?.requestReplayClip(0, 30)}
+                className="ml-auto px-2 py-1 rounded bg-gray-800 text-gray-300 hover:text-white text-[10px] font-bold uppercase"
+                title="Save the last 30 seconds as a clip without interrupting the broadcast"
+              >
+                Clip 30s
+              </button>
+            )}
             <button
               onClick={localRecording.togglePause}
-              className="ml-auto p-1 rounded bg-gray-800 text-gray-400 hover:text-white"
+              className="p-1 rounded bg-gray-800 text-gray-400 hover:text-white"
             >
               <Pause size={14} />
             </button>
@@ -2736,7 +3061,12 @@ const App: FC = () => {
           nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
           onTake={handleMultiviewTake}
           programCanvasRef={canvasRef}
+          previewCanvasRef={previewCanvasRef}
+          chromaKey={chromaKey}
+          caption={captionsOn && captionGraphics.enabled ? caption : null}
+          captionGraphics={captionGraphics}
           graphics={graphicsState}
+          engineGraphics={engineGraphics}
           mirrorCamera={isMirrored}
           levels={levels}
           isMicMuted={isMicMuted}
@@ -2896,6 +3226,8 @@ const App: FC = () => {
               <GraphicsOverlay
                 state={graphicsState}
                 onChange={setGraphicsState}
+                engineState={engineGraphics}
+                onEngineChange={setEngineGraphics}
                 compact={isMobile}
               />
             </div>

@@ -43,7 +43,12 @@ export type GuestControlAction =
   | 'mute-mic'
   | 'unmute-mic'
   | 'mute-camera'
-  | 'unmute-camera';
+  | 'unmute-camera'
+  /** Tally lights (Phase 3, item 14): program = on air (red), preview =
+   * cued next (green), off = neither. */
+  | 'tally-program'
+  | 'tally-preview'
+  | 'tally-off';
 
 export interface GuestConnection {
   id: string;

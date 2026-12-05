@@ -14,6 +14,8 @@
 
 import { LayoutMode } from '../../types';
 import type { Scene, SceneSource } from '../../types';
+import type { ChromaKeySettings } from './chromaKey';
+import { buildPortraitLayers } from '../dualFormat';
 
 export type LayerKind = 'camera' | 'screen' | 'image' | 'video' | 'text';
 
@@ -44,6 +46,12 @@ export interface RenderLayer {
   text?: string;
   /** Font size in px for `text` layers. */
   fontSize?: number;
+  /**
+   * Green-screen key for this layer (Phase 3, item 14). When set and
+   * enabled the renderer keys the layer on the GPU (WebGL chroma shader)
+   * with a Canvas 2D pixel fallback.
+   */
+  chromaKey?: ChromaKeySettings;
 }
 
 export interface LayerInputs {
@@ -68,6 +76,18 @@ export interface LayerInputs {
    */
   resolveGuest?: (source: SceneSource) => HTMLVideoElement | null;
   mirrorCamera: boolean;
+  /**
+   * Green-screen key applied to the live camera (and guest camera)
+   * layers (Phase 3, item 14). Per-source `SceneSource.chromaKey` wins
+   * over this studio-wide setting when both are set.
+   */
+  chromaKey?: ChromaKeySettings | null;
+  /**
+   * Re-stage the layers into the independent 9:16 portrait composition
+   * (Phase 3, item 14: dual-format broadcasting) instead of the
+   * landscape layout.
+   */
+  portrait?: boolean;
 }
 
 /**
@@ -104,6 +124,7 @@ function sourceToLayer(
     crop: source.crop ?? null,
     mirror: false,
     cover: false,
+    chromaKey: source.chromaKey,
   };
   switch (source.type) {
     case 'camera':
@@ -148,17 +169,35 @@ function sourceToLayer(
  */
 export function buildContentLayers(inputs: LayerInputs, outputW: number, outputH: number): RenderLayer[] {
   const { scene } = inputs;
+  let layers: RenderLayer[];
   if (scene) {
-    const layers: RenderLayer[] = [];
+    layers = [];
     for (const source of scene.sources) {
       if (!source.isVisible) continue;
       const layer = sourceToLayer(source, inputs);
       if (layer) layers.push(layer);
     }
-    return layers.sort((a, b) => a.zIndex - b.zIndex);
+    layers.sort((a, b) => a.zIndex - b.zIndex);
+  } else {
+    layers = buildLegacyLayers(inputs, outputW, outputH);
   }
 
-  // Legacy layout mode.
+  // Studio-wide camera key (Phase 3, item 14): applies to live camera
+  // and guest layers that carry no per-source key of their own.
+  if (inputs.chromaKey?.enabled) {
+    for (const layer of layers) {
+      if (layer.kind === 'camera' && !layer.chromaKey) {
+        layer.chromaKey = inputs.chromaKey;
+      }
+    }
+  }
+
+  // Dual-format: re-stage into the independent 9:16 portrait composition.
+  if (inputs.portrait) return buildPortraitLayers(layers);
+  return layers;
+}
+
+function buildLegacyLayers(inputs: LayerInputs, outputW: number, outputH: number): RenderLayer[] {
   const w = outputW;
   const h = outputH;
   const cam: RenderLayer = {

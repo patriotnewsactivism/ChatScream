@@ -7,6 +7,7 @@ import { LayoutMode, Scene, BrandingSettings } from '../types';
 import { ScreamAlert } from '../services/chatScreamer';
 import CanvasCompositor, { CanvasRef } from './CanvasCompositor';
 import type { GraphicsState } from './GraphicsOverlay';
+import type { GraphicsEngineState } from '../services/graphics/types';
 import { ArrowRight, Zap, Blend, PictureInPicture2 } from 'lucide-react';
 
 export type TransitionType = 'cut' | 'mix';
@@ -28,7 +29,22 @@ interface ProgramPreviewProps {
   programCanvasRef: React.RefObject<CanvasRef | null>;
   compact?: boolean;
   graphics?: GraphicsState | null;
+  /** Editable graphics engine state (Phase 3, item 12) — preview and
+   * program render the same engine composition. */
+  engineGraphics?: GraphicsEngineState | null;
   mirrorCamera?: boolean;
+  /**
+   * External ref for the preview canvas (Phase 3, item 14): lets the
+   * studio read the preview output stream for the multiview wall. When
+   * absent the preview canvas stays internal.
+   */
+  previewCanvasRef?: React.RefObject<CanvasRef | null>;
+  /** Live caption text burned into both feeds (Phase 3, item 14). */
+  caption?: string | null;
+  /** Graphics settings for the live caption. */
+  captionGraphics?: import('../services/captionGraphics').CaptionGraphicsSettings | null;
+  /** Green-screen key for the live camera (Phase 3, item 14). */
+  chromaKey?: import('../services/compositor/chromaKey').ChromaKeySettings | null;
   /**
    * Controlled preview (Director Mode). When `controlledPreviewScene` is
    * provided, the Preview monitor shows that scene instead of mirroring
@@ -59,12 +75,18 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
   programCanvasRef,
   compact = false,
   graphics,
+  engineGraphics,
   mirrorCamera = false,
   controlledPreviewScene,
   controlledTransition,
   onTransitionChange,
+  previewCanvasRef: externalPreviewCanvasRef,
+  caption = null,
+  captionGraphics = null,
+  chromaKey = null,
 }) => {
-  const previewCanvasRef = useRef<CanvasRef | null>(null);
+  const internalPreviewCanvasRef = useRef<CanvasRef | null>(null);
+  const previewCanvasRef = externalPreviewCanvasRef ?? internalPreviewCanvasRef;
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const [previewLayout, setPreviewLayout] = useState<LayoutMode>(programLayout);
   const [internalPreviewScene, setInternalPreviewScene] = useState<Scene | null>(programScene);
@@ -173,7 +195,11 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
             activeScream={null}
             nowPlaying={nowPlaying}
             graphics={graphics}
+            engineGraphics={engineGraphics}
             mirrorCamera={mirrorCamera}
+            caption={caption}
+            captionGraphics={captionGraphics}
+            chromaKey={chromaKey}
           />
         </div>
       </div>
@@ -238,7 +264,11 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
             activeScream={activeScream}
             nowPlaying={nowPlaying}
             graphics={graphics}
+            engineGraphics={engineGraphics}
             mirrorCamera={mirrorCamera}
+            caption={caption}
+            captionGraphics={captionGraphics}
+            chromaKey={chromaKey}
           />
         </div>
       </div>

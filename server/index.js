@@ -1,7 +1,8 @@
 import express from 'express';
-import { WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import http from 'node:http';
 import app from './app.js';
+import { verifyDirectorToken } from './directorAuth.js';
 import {
   closeIdentityStorage,
   flushState,
@@ -43,7 +44,25 @@ const wss = new WebSocketServer({ server, path: undefined });
 // Room map: roomId → Set<WebSocket>
 const signalingRooms = new Map();
 
-// ── Scream rooms: streamerUid → Set<WebSocket> ─────────────────────────
+// ── Remote-director rooms: roomId → Set<WebSocket> ───────────────────────
+// The studio host and remote director devices share a room. Every socket
+// must present a server-issued director token (?token=) for the room;
+// the relay verifies it and never interprets commands — the studio host
+// validates each command before executing it (services/remoteDirector.ts).
+const directorRooms = new Map();
+
+const getDirectorRoom = (roomId) => {
+  if (!directorRooms.has(roomId)) directorRooms.set(roomId, new Set());
+  return directorRooms.get(roomId);
+};
+
+const broadcastDirector = (roomId, raw, exclude) => {
+  const room = directorRooms.get(roomId);
+  if (!room) return;
+  room.forEach((client) => {
+    if (client !== exclude && client.readyState === 1) client.send(raw);
+  });
+};
 // Streamers join their own scream room to receive real-time donation alerts.
 // The Stripe webhook broadcasts to these rooms when a chat scream is paid.
 const screamRooms = new Map();
@@ -132,6 +151,86 @@ wss.on('connection', (ws, req) => {
     });
 
     return; // Don't fall through to the unsupported-path close below
+  }
+
+  // ── No ingest handler here ──────────────────────────────────────────
+  // ── Remote director room: /ws/director/:roomId?token=… ───────────────
+  // Token-verified relay between the studio host and remote director
+  // devices (Phase 3, item 14). The token is issued by the streamer via
+  // POST /api/director/token and expires after 12 hours.
+  const directorMatch = url.match(/^\/ws\/director\/([^/?]+)/);
+  if (directorMatch) {
+    const roomId = directorMatch[1];
+    const uid = verifyDirectorToken(readWsToken(req), roomId);
+    if (!uid) {
+      ws.close(4401, 'Authentication required.');
+      return;
+    }
+    const room = getDirectorRoom(roomId);
+    room.add(ws);
+    console.log(`🎬 Director client joined room ${roomId} (${room.size} peers)`);
+
+    ws.on('message', (data) => {
+      // Relay verbatim; command validation happens on the studio host.
+      broadcastDirector(roomId, data.toString(), ws);
+    });
+
+    ws.on('close', () => {
+      room.delete(ws);
+      if (room.size === 0) directorRooms.delete(roomId);
+    });
+    return;
+  }
+
+  // ── OBS local bridge: /ws/obs-bridge ───────────────────────────────────
+  // Relays the browser to the OBS WebSocket server on this host
+  // (OBS_WS_URL, default ws://127.0.0.1:4455). This is the "local bridge"
+  // for studios where the browser cannot reach OBS directly: the browser
+  // talks to the API host, and the server — which shares a host with OBS
+  // — forwards every frame untouched, including the v5 auth handshake.
+  // No token is checked here because the bridge only forwards to a
+  // localhost OBS; OBS itself enforces its password when configured.
+  if (url.startsWith('/ws/obs-bridge')) {
+    const obsUrl = process.env.OBS_WS_URL || 'ws://127.0.0.1:4455';
+    let obs;
+    try {
+      obs = new WebSocket(obsUrl);
+    } catch (err) {
+      console.error('[OBS bridge] connect failed:', err.message);
+      ws.close(1011, 'OBS unavailable.');
+      return;
+    }
+    let closed = false;
+    const closeBoth = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+      try {
+        obs.close();
+      } catch {
+        // Already closed.
+      }
+    };
+    obs.on('open', () => {
+      ws.on('message', (data) => {
+        if (obs.readyState === 1) obs.send(data);
+      });
+    });
+    obs.on('message', (data) => {
+      if (ws.readyState === 1) ws.send(data);
+    });
+    obs.on('error', (err) => {
+      console.error('[OBS bridge] OBS error:', err.message);
+      closeBoth();
+    });
+    obs.on('close', closeBoth);
+    ws.on('close', closeBoth);
+    ws.on('error', closeBoth);
+    return;
   }
 
   // ── No ingest handler here ──────────────────────────────────────────

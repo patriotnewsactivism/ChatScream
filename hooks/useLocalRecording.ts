@@ -5,12 +5,22 @@
  * - Segments recording into chunks (default 30 s) so a crash never loses everything
  * - Monitors memory via ResourceGuard — pauses recording at red level
  * - Automatically drops to lower bitrate if FPS falls below threshold
- * - Uses IndexedDB for chunk storage so RAM stays low
- * - Final export stitches chunks into a single .webm download
+ * - Streams chunks straight into IndexedDB (per-recording sessions), so
+ *   RAM stays flat no matter how long the recording runs — the old code
+ *   kept every chunk in memory and built one giant Blob at stop time
+ * - Final export streams chunks from IndexedDB into the file the user
+ *   picks (File System Access API), never assembling the whole file in RAM
+ * - Crash recovery: a session left in `recording` state by a dead tab is
+ *   listed as recoverable and can be exported instead of lost
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { HealthLevel } from './useResourceGuard';
+import {
+  recordingChunkStore,
+  type RecordingSession,
+} from '../services/recordingChunkStore';
+import { exportSessionToFile } from '../services/recordingExport';
 
 export type RecordingQuality = 'high' | 'medium' | 'low' | 'auto';
 
@@ -24,10 +34,13 @@ interface RecordingConfig {
 interface RecordingState {
   isRecording: boolean;
   isPaused: boolean;
+  isExporting: boolean;
   duration: number; // seconds
   chunkCount: number;
   totalSizeMB: number;
   currentQuality: RecordingQuality;
+  /** Sessions a previous tab left mid-recording; exportable, not lost. */
+  recoverableRecordings: RecordingSession[];
 }
 
 const QUALITY_BITRATES: Record<Exclude<RecordingQuality, 'auto'>, number> = {
@@ -59,19 +72,6 @@ const pickMimeType = (): string | null => {
   return 'video/webm';
 };
 
-const openChunkStore = (): Promise<IDBDatabase> =>
-  new Promise((resolve, reject) => {
-    const req = indexedDB.open('chatscream_recordings', 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('chunks')) {
-        db.createObjectStore('chunks', { autoIncrement: true });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-
 export const useLocalRecording = (
   config: Partial<RecordingConfig> = {},
   resourceLevel: HealthLevel = 'green',
@@ -86,37 +86,71 @@ export const useLocalRecording = (
   const [state, setState] = useState<RecordingState>({
     isRecording: false,
     isPaused: false,
+    isExporting: false,
     duration: 0,
     chunkCount: 0,
     totalSizeMB: 0,
     currentQuality: quality === 'auto' ? 'high' : quality,
+    recoverableRecordings: [],
   });
 
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const sessionRef = useRef<RecordingSession | null>(null);
   const timerRef = useRef<any>(null);
   const startTimeRef = useRef(0);
-  const dbRef = useRef<IDBDatabase | null>(null);
+  const sizeRef = useRef(0);
+  const chunkCountRef = useRef(0);
 
-  // Initialize IndexedDB
+  // Surface crash-recovered sessions from previous tabs.
+  const refreshRecoverable = useCallback(async () => {
+    try {
+      const recoverable = await recordingChunkStore.listRecoverableSessions(
+        sessionRef.current?.id,
+      );
+      setState((prev) => ({ ...prev, recoverableRecordings: recoverable }));
+    } catch (error) {
+      console.warn('Could not list recoverable recordings:', error);
+    }
+  }, []);
+
   useEffect(() => {
-    openChunkStore()
-      .then((db) => {
-        dbRef.current = db;
-      })
-      .catch(console.warn);
+    void refreshRecoverable();
     return () => {
-      dbRef.current?.close();
+      recordingChunkStore.close();
     };
-  }, []);
+  }, [refreshRecoverable]);
 
-  // Save chunk to IDB for crash recovery
-  const persistChunk = useCallback(async (blob: Blob) => {
-    const db = dbRef.current;
-    if (!db) return;
-    const tx = db.transaction('chunks', 'readwrite');
-    tx.objectStore('chunks').add(blob);
-  }, []);
+  // Export a stored session (current or recovered) to the user's device,
+  // streaming chunk-by-chunk so memory stays flat.
+  const exportRecording = useCallback(async (session: RecordingSession) => {
+    setState((prev) => ({ ...prev, isExporting: true }));
+    try {
+      await exportSessionToFile(session);
+      await recordingChunkStore.deleteSession(session.id);
+      await refreshRecoverable();
+    } finally {
+      setState((prev) => ({ ...prev, isExporting: false }));
+    }
+  }, [refreshRecoverable]);
+
+  // Export a crash-recovered recording from a previous tab.
+  const recoverRecording = useCallback(
+    async (sessionId: string) => {
+      const session = await recordingChunkStore.getSession(sessionId);
+      if (!session) return;
+      await exportRecording(session);
+    },
+    [exportRecording],
+  );
+
+  // Discard a crash-recovered recording without exporting it.
+  const discardRecovered = useCallback(
+    async (sessionId: string) => {
+      await recordingChunkStore.deleteSession(sessionId);
+      await refreshRecoverable();
+    },
+    [refreshRecoverable],
+  );
 
   // Auto-quality: downgrade when device is stressed
   useEffect(() => {
@@ -155,7 +189,7 @@ export const useLocalRecording = (
 
   // ── Start ────────────────────────────────────────────────────────────────
   const startRecording = useCallback(
-    (stream: MediaStream) => {
+    async (stream: MediaStream) => {
       const effectiveQ: Exclude<RecordingQuality, 'auto'> =
         quality === 'auto'
           ? resourceLevel === 'red'
@@ -172,26 +206,44 @@ export const useLocalRecording = (
         videoBitsPerSecond: bitrate,
       });
 
-      chunksRef.current = [];
-      // Clear IDB chunks from previous recording
-      if (dbRef.current) {
-        const tx = dbRef.current.transaction('chunks', 'readwrite');
-        tx.objectStore('chunks').clear();
-      }
+      // Persistent per-recording session: chunks stream to IndexedDB as
+      // they arrive, so a crash mid-recording loses nothing already stored.
+      const session = await recordingChunkStore.createSession(mimeType);
+      sessionRef.current = session;
+      sizeRef.current = 0;
+      chunkCountRef.current = 0;
 
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) {
-          chunksRef.current.push(e.data);
-          persistChunk(e.data);
+          sizeRef.current += e.data.size;
+          chunkCountRef.current += 1;
+          // Fire-and-forget: the store write must never block the encoder.
+          void recordingChunkStore.appendChunk(session.id, e.data).catch((error) => {
+            console.warn('Recording chunk persist failed:', error);
+          });
           setState((prev) => ({
             ...prev,
-            chunkCount: prev.chunkCount + 1,
-            totalSizeMB: +(
-              chunksRef.current.reduce((sum, c) => sum + c.size, 0) /
-              (1024 * 1024)
-            ).toFixed(1),
+            chunkCount: chunkCountRef.current,
+            totalSizeMB: +(sizeRef.current / (1024 * 1024)).toFixed(1),
           }));
         }
+      };
+
+      recorder.onstop = () => {
+        const finished = sessionRef.current;
+        sessionRef.current = null;
+        clearInterval(timerRef.current);
+        if (!finished) return;
+        const durationSeconds = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        void (async () => {
+          try {
+            await recordingChunkStore.markComplete(finished.id, durationSeconds);
+            await exportRecording(finished);
+          } catch (error) {
+            console.warn('Recording export failed:', error);
+            await refreshRecoverable();
+          }
+        })();
       };
 
       recorder.start(segmentDurationMs); // timeslice = chunked recording
@@ -212,16 +264,20 @@ export const useLocalRecording = (
       setState({
         isRecording: true,
         isPaused: false,
+        isExporting: false,
         duration: 0,
         chunkCount: 0,
         totalSizeMB: 0,
         currentQuality: effectiveQ,
+        recoverableRecordings: [],
       });
     },
-    [quality, resourceLevel, mimeType, segmentDurationMs, maxDurationMs, persistChunk],
+    [quality, resourceLevel, mimeType, segmentDurationMs, maxDurationMs, exportRecording, refreshRecoverable],
   );
 
-  // ── Stop + Download ──────────────────────────────────────────────────────
+  // ── Stop + Export ────────────────────────────────────────────────────────
+  // The export happens in recorder.onstop, streaming from IndexedDB —
+  // no in-memory Blob is ever assembled for the full recording.
   const stopRecording = useCallback(() => {
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
@@ -230,24 +286,8 @@ export const useLocalRecording = (
     recorderRef.current = null;
     clearInterval(timerRef.current);
 
-    // Build final file from all chunks
-    setTimeout(() => {
-      if (chunksRef.current.length === 0) return;
-      const blob = new Blob(chunksRef.current, { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const ext = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
-      a.download = `chatscream-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      chunksRef.current = [];
-    }, 200);
-
     setState((prev) => ({ ...prev, isRecording: false, isPaused: false }));
-  }, [mimeType]);
+  }, []);
 
   // ── Pause / Resume ───────────────────────────────────────────────────────
   const togglePause = useCallback(() => {
@@ -267,5 +307,7 @@ export const useLocalRecording = (
     startRecording,
     stopRecording,
     togglePause,
+    recoverRecording,
+    discardRecovered,
   };
 };

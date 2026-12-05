@@ -22,6 +22,7 @@ const RecordingsPage = lazy(() => import('./pages/RecordingsPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const OAuthCallback = lazy(() => import('./pages/OAuthCallback'));
 const GuestPage = lazy(() => import('./pages/GuestPage'));
+const DirectorRemotePage = lazy(() => import('./pages/DirectorRemote'));
 const ScreamPage = lazy(() => import('./pages/ScreamPage'));
 const ThankYouPage = lazy(() => import('./pages/ThankYouPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
@@ -132,6 +133,7 @@ const AppRouter: React.FC = () => {
           />
 
           <Route path="/guest/:roomId" element={<GuestPage />} />
+          <Route path="/director" element={<DirectorRemotePage />} />
           <Route path="/scream/:streamerUid" element={<ScreamPage />} />
           <Route path="/thank-you" element={<ThankYouPage />} />
           <Route path="*" element={<NotFoundPage />} />

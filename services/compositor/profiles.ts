@@ -9,7 +9,7 @@
  * never recreates the output stream when the profile changes.
  */
 
-export type OutputProfileId = '360p' | '480p' | '720p' | '1080p';
+export type OutputProfileId = '360p' | '480p' | '720p' | '1080p' | 'portrait1080';
 
 /** Back-compat alias: the component historically exported this name. */
 export type CanvasResolution = OutputProfileId;
@@ -55,6 +55,19 @@ export const OUTPUT_PROFILES: Record<OutputProfileId, OutputProfile> = {
     id: '1080p',
     width: 1920,
     height: 1080,
+    frameRates: [24, 30, 60],
+    defaultFrameRate: 30,
+    targetBitrateBps: 5_000_000,
+  },
+  /**
+   * 9:16 vertical profile for the independent portrait feed (Phase 3,
+   * item 14: dual-format broadcasting). Same 1080-line class as 1080p,
+   * transposed.
+   */
+  portrait1080: {
+    id: 'portrait1080',
+    width: 1080,
+    height: 1920,
     frameRates: [24, 30, 60],
     defaultFrameRate: 30,
     targetBitrateBps: 5_000_000,

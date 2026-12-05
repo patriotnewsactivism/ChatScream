@@ -18,12 +18,14 @@ import React, { useRef, useEffect, forwardRef, useImperativeHandle } from 'react
 import { LayoutMode, BrandingSettings, Scene } from '../types';
 import { ScreamAlert } from '../services/chatScreamer';
 import type { GraphicsState } from './GraphicsOverlay';
+import type { GraphicsEngineState } from '../services/graphics/types';
 import { ProgramRenderer } from '../services/compositor/renderer';
 import type { RendererStats } from '../services/compositor/renderer';
 import { StaticAssetCache } from '../services/compositor/assetCache';
 import type { FrameState } from '../services/compositor/frame';
 import type { BackendPreference, PreviewQuality } from '../services/compositor/renderer';
 import type { OutputProfileId } from '../services/compositor/profiles';
+import type { ChromaKeySettings } from '../services/compositor/chromaKey';
 
 export type CanvasResolution = OutputProfileId;
 
@@ -53,6 +55,12 @@ interface CanvasCompositorProps {
   activeScream?: ScreamAlert | null;
   nowPlaying?: string | null;
   graphics?: GraphicsState | null; // Scoreboard, timer, lower-third, image overlays
+  /**
+   * Editable graphics engine state (Phase 3, item 12). Its visible items
+   * render into the program output through the compositor, on top of the
+   * legacy graphics — the same composition the preview shows.
+   */
+  engineGraphics?: GraphicsEngineState | null;
   mirrorCamera?: boolean; // Horizontally flip the camera feed
   resolution?: CanvasResolution; // Output canvas resolution (default: 720p)
   /** Output frame rate; clamped to the profile's supported rates. */
@@ -61,6 +69,17 @@ interface CanvasCompositorProps {
   backend?: BackendPreference;
   /** Preview draw-rate policy; 'auto' halves it on sustained slow frames. */
   previewQuality?: PreviewQuality;
+  /** Green-screen key for the live camera (Phase 3, item 14). */
+  chromaKey?: ChromaKeySettings | null;
+  /**
+   * Render the independent 9:16 portrait composition (Phase 3, item 14:
+   * dual-format broadcasting) instead of the landscape layout.
+   */
+  portrait?: boolean;
+  /** Live caption text burned into the program feed (Phase 3, item 14). */
+  caption?: string | null;
+  /** Graphics settings for the live caption. */
+  captionGraphics?: import('../services/captionGraphics').CaptionGraphicsSettings | null;
 }
 
 export interface CanvasRef {
@@ -96,11 +115,16 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     activeScream,
     nowPlaying,
     graphics,
+    engineGraphics,
     mirrorCamera = false,
     resolution = '720p',
     frameRate,
     backend = 'auto',
     previewQuality = 'auto',
+    chromaKey = null,
+    portrait = false,
+    caption = null,
+    captionGraphics = null,
   } = props;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -283,8 +307,13 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
       activeScream,
       nowPlaying,
       graphics,
+      engineGraphics,
       showWatermark: props.showWatermark ?? false,
       mirrorCamera,
+      chromaKey,
+      portrait,
+      caption,
+      captionGraphics,
       hasMediaUrl: !!activeMediaUrl,
       hasScreenStream: !!screenStream,
       media: {
@@ -310,6 +339,7 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     activeScream,
     nowPlaying,
     graphics,
+    engineGraphics,
     branding,
     mirrorCamera,
     activeMediaUrl,
@@ -317,6 +347,10 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     screenStream,
     guestStreams,
     props.showWatermark,
+    chromaKey,
+    portrait,
+    caption,
+    captionGraphics,
   ]);
 
   useImperativeHandle(ref, () => ({

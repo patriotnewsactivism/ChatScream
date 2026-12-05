@@ -456,6 +456,19 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     setGuestVolume,
     setGuestMuted,
     setGuestSolo,
+    /**
+     * Attach an external stream (e.g. the soundboard, Phase 3 item 14)
+     * as a mixer channel so it rides the master chain. Returns false
+     * when the engine is not initialized yet.
+     */
+    attachExternalStream: (id: string, stream: MediaStream, kind: 'sfx' | 'guest', name?: string) => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      return engine.attachStream(id, stream, kind, { name: name ?? id });
+    },
+    detachExternalChannel: (id: string) => {
+      engineRef.current?.detach(id, 'manual');
+    },
     resumeAudio: () => {
       void engineRef.current?.resume();
     },
