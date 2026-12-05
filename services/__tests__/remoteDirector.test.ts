@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   generateDirectorToken,
+  isCloudDirectorCommand,
   isDirectorCommand,
   parseDirectorMessage,
   RemoteDirectorSession,
@@ -111,5 +112,58 @@ describe('remoteDirector', () => {
     expect(statuses).toEqual(['connecting', 'connected']);
     session.disconnect();
     expect(session.getStatus()).toBe('disconnected');
+  });
+});
+
+describe('remoteDirector cloud commands (item 15)', () => {
+  it('validates standby, playlist-next and switch-source', () => {
+    expect(isDirectorCommand({ type: 'standby', active: true })).toBe(true);
+    expect(isDirectorCommand({ type: 'standby', active: 'yes' })).toBe(false);
+    expect(isDirectorCommand({ type: 'standby' })).toBe(false);
+    expect(isDirectorCommand({ type: 'playlist-next' })).toBe(true);
+    expect(
+      isDirectorCommand({
+        type: 'switch-source',
+        source: { provider: 'direct-url', playableUrl: 'https://example.com/v.mp4' },
+      }),
+    ).toBe(true);
+    expect(isDirectorCommand({ type: 'switch-source', source: {} })).toBe(false);
+    expect(isDirectorCommand({ type: 'switch-source' })).toBe(false);
+  });
+
+  it('classifies cloud commands vs host-only commands', () => {
+    expect(isCloudDirectorCommand({ type: 'standby', active: true })).toBe(true);
+    expect(isCloudDirectorCommand({ type: 'playlist-next' })).toBe(true);
+    expect(
+      isCloudDirectorCommand({ type: 'switch-source', source: { provider: 'browser-ingest' } }),
+    ).toBe(true);
+    expect(isCloudDirectorCommand({ type: 'take' })).toBe(false);
+    expect(isCloudDirectorCommand({ type: 'select-scene', sceneId: 's1' })).toBe(false);
+  });
+
+  it('parses and sends cloud commands over the session', () => {
+    const parsed = parseDirectorMessage(
+      JSON.stringify({ type: 'director:command', command: { type: 'standby', active: true } }),
+    );
+    expect(parsed).toEqual({
+      type: 'director:command',
+      command: { type: 'standby', active: true },
+    });
+    expect(
+      parseDirectorMessage(
+        JSON.stringify({ type: 'director:command', command: { type: 'standby', active: 'yes' } }),
+      ),
+    ).toBeNull();
+
+    const transport = new FakeTransport();
+    const session = new RemoteDirectorSession('room-1', 'dir_token', 'remote', {
+      createTransport: () => transport,
+    });
+    session.connect();
+    transport.open();
+    expect(session.sendCommand({ type: 'playlist-next' })).toBe(true);
+    expect(session.sendCommand({ type: 'standby', active: false })).toBe(true);
+    expect(transport.sent).toHaveLength(3); // hello + 2 commands
+    expect(JSON.parse(transport.sent[1]).command).toEqual({ type: 'playlist-next' });
   });
 });

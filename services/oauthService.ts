@@ -372,6 +372,37 @@ export const getStreamKey = async (
   }
 };
 
+/**
+ * Prepare the YouTube live broadcast for a broadcast (Assembly Bible
+ * Phase 4, item 17): reuses the upcoming broadcast already bound to the
+ * reusable stream, or creates one and binds it (auto-start/auto-stop on).
+ * Best-effort by design — RTMP ingest to the stream key still works
+ * without it, so a failure here returns `{ error }` instead of throwing.
+ */
+export const prepareYouTubeBroadcast = async (
+  title?: string,
+): Promise<{ broadcastId?: string; streamId?: string; status?: string; error?: string }> => {
+  try {
+    const authHeader = getAuthorizationHeader();
+    if (!authHeader) return { error: 'You must be signed in to prepare a YouTube broadcast.' };
+    const response = await fetch(buildApiUrl('/api/destinations/youtube/prepare-broadcast'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+      credentials: 'include',
+      body: JSON.stringify(title ? { title } : {}),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      return { error: error.message || 'Failed to prepare YouTube broadcast' };
+    }
+    const data = await response.json();
+    return { broadcastId: data.broadcastId, streamId: data.streamId, status: data.status };
+  } catch (error) {
+    console.error('Prepare YouTube broadcast error:', error);
+    return { error: 'Failed to prepare YouTube broadcast' };
+  }
+};
+
 export const getChannels = async (
   platform: OAuthPlatform,
 ): Promise<{ channels: AccountChannel[]; error?: string }> => {

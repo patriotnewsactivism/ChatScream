@@ -9,6 +9,48 @@ import {
   accrueAffiliateCommission,
   reverseAffiliateCommission,
 } from '../commercial/affiliate.js';
+import { audit } from '../services/auditLog.js';
+
+/**
+ * Idempotency for webhook deliveries (Assembly Bible Phase 5, item 18).
+ *
+ * Stripe retries a delivery until it gets a 2xx, and can deliver the
+ * same event twice. Without dedup the ChatScream donation path would
+ * double-count the leaderboard, post the scream twice, and fire the
+ * alert twice; subscription handlers would re-apply (mostly harmless,
+ * but still wrong). The affiliate ledger already dedups by eventId
+ * internally; this store covers every other handler.
+ *
+ * In-memory, single-process: adequate for the current one-instance
+ * deploy. A multi-instance deploy must back this with a shared store
+ * (Postgres/Redis) or Stripe redeliveries can land on different
+ * instances and double-apply. Entries expire after 24h (Stripe stops
+ * retrying long before that).
+ */
+export const createProcessedEventStore = ({ ttlMs = 24 * 60 * 60 * 1000, now = () => Date.now() } = {}) => {
+  const seen = new Map();
+  const prune = () => {
+    const cutoff = now() - ttlMs;
+    for (const [id, at] of seen) {
+      if (at < cutoff) seen.delete(id);
+    }
+  };
+  return {
+    has: (eventId) => {
+      if (!eventId) return false;
+      prune();
+      return seen.has(eventId);
+    },
+    mark: (eventId) => {
+      if (!eventId) return;
+      prune();
+      seen.set(eventId, now());
+    },
+    size: () => seen.size,
+  };
+};
+
+const defaultProcessedEvents = createProcessedEventStore();
 
 const STRIPE_WEBHOOK_SECRET = () => String(process.env.STRIPE_WEBHOOK_SECRET || '').trim();
 
@@ -106,7 +148,7 @@ const getPlanFromPriceId = (priceId) => {
   return envMap[priceId] || null;
 };
 
-const verifyWebhookSignature = (payload, sigHeader) => {
+export const verifyWebhookSignature = (payload, sigHeader) => {
   const secret = STRIPE_WEBHOOK_SECRET();
   if (!secret) {
     console.error('[Stripe Webhook] STRIPE_WEBHOOK_SECRET is not configured');
@@ -114,18 +156,23 @@ const verifyWebhookSignature = (payload, sigHeader) => {
   }
 
   try {
-    const parts = Object.fromEntries(
-      sigHeader.split(',').map((p) => {
-        const [key, val] = p.split('=');
-        return [key, val];
-      }),
-    );
+    // Parse the header without collapsing duplicates: Stripe may send
+    // several v1 signatures (key rotation); any one matching is valid.
+    let timestamp = '';
+    const signatures = [];
+    for (const part of String(sigHeader || '').split(',')) {
+      const eq = part.indexOf('=');
+      if (eq === -1) continue;
+      const key = part.slice(0, eq).trim();
+      const value = part.slice(eq + 1).trim();
+      if (key === 't' && !timestamp) timestamp = value;
+      else if (key === 'v1' && value) signatures.push(value);
+    }
+    if (!timestamp || signatures.length === 0) return null;
 
-    const timestamp = parts.t;
-    const signature = parts.v1;
-    if (!timestamp || !signature) return null;
-
-    const diff = Math.abs(Date.now() / 1000 - Number(timestamp));
+    const timestampSeconds = Number(timestamp);
+    if (!Number.isFinite(timestampSeconds)) return null;
+    const diff = Math.abs(Date.now() / 1000 - timestampSeconds);
     if (diff > 300) {
       console.error('[Stripe Webhook] Timestamp too old:', diff, 'seconds');
       return null;
@@ -133,10 +180,17 @@ const verifyWebhookSignature = (payload, sigHeader) => {
 
     const signedPayload = `${timestamp}.${payload.toString()}`;
     const expectedSignature = createHmac('sha256', secret).update(signedPayload).digest('hex');
-    const sigBuffer = Buffer.from(signature, 'hex');
     const expectedBuffer = Buffer.from(expectedSignature, 'hex');
-
-    if (sigBuffer.length !== expectedBuffer.length || !timingSafeEqual(sigBuffer, expectedBuffer)) {
+    const matched = signatures.some((signature) => {
+      let sigBuffer;
+      try {
+        sigBuffer = Buffer.from(signature, 'hex');
+      } catch {
+        return false;
+      }
+      return sigBuffer.length === expectedBuffer.length && timingSafeEqual(sigBuffer, expectedBuffer);
+    });
+    if (!matched) {
       console.error('[Stripe Webhook] Signature mismatch');
       return null;
     }
@@ -148,13 +202,19 @@ const verifyWebhookSignature = (payload, sigHeader) => {
   }
 };
 
-export const createStripeWebhookHandler = ({ getUserByUid, putUser }) => {
+export const createStripeWebhookHandler = ({ getUserByUid, putUser, processedEvents = defaultProcessedEvents }) => {
   return async (req, res) => {
     const sig = req.headers['stripe-signature'];
     if (!sig) return res.status(400).json({ error: 'Missing stripe-signature header' });
 
     const event = verifyWebhookSignature(req.body, sig);
     if (!event) return res.status(400).json({ error: 'Invalid signature' });
+
+    // Idempotency: a redelivered event is acknowledged, not re-applied.
+    if (event.id && processedEvents.has(event.id)) {
+      audit('stripe.webhook_duplicate', { eventId: event.id, type: event.type });
+      return res.json({ received: true, duplicate: true });
+    }
 
     console.log(`[Stripe Webhook] Received: ${event.type} (${event.id})`);
 
@@ -181,12 +241,25 @@ export const createStripeWebhookHandler = ({ getUserByUid, putUser }) => {
         case 'credit_note.created':
           await handleCreditNoteCreated(event.data.object, event.id);
           break;
+        case 'account.updated':
+          await handleConnectAccountUpdated(event.data.object, { getUserByUid, putUser });
+          break;
+        case 'payout.paid':
+        case 'payout.failed':
+          await handleConnectPayout(event.data.object, event.account);
+          break;
         default:
           console.log(`[Stripe Webhook] Unhandled event type: ${event.type}`);
       }
 
       res.json({ received: true });
+      if (event.id) {
+        processedEvents.mark(event.id);
+        audit('stripe.webhook_processed', { eventId: event.id, type: event.type });
+      }
     } catch (error) {
+      // Not marked processed: Stripe will redeliver, which is correct —
+      // a half-applied handler must be retried, not silently dropped.
       console.error(`[Stripe Webhook] Error handling ${event.type}:`, error);
       res.status(500).json({ error: 'Webhook handler failed' });
     }
@@ -201,17 +274,101 @@ async function handleCheckoutCompleted(session, { getUserByUid, putUser }) {
     console.log(`[Stripe Webhook] ChatScream payment: $${amount} from ${donorName} to ${streamerUid}`);
 
     try {
-      const { updateLeaderboardEntry, addChatMessage, flushState, broadcastScreamAlert } =
-        await import('../store.js');
+      const {
+        updateLeaderboardEntry,
+        addChatMessage,
+        flushState,
+        broadcastScreamAlert,
+        broadcastScreamQueued,
+      } = await import('../store.js');
+      const { getSharedScreamLedger } = await import('../screamLedger.js');
+      const { getSharedScreamQueue } = await import('../screamQueue.js');
+      const { computeRevenueSplit } = await import('../screamRevenue.js');
       const { randomUUID } = await import('node:crypto');
 
-      updateLeaderboardEntry(streamerUid, amount);
+      // ── Money first: the ledger is the durable record ──────────────
+      const ledger = getSharedScreamLedger();
+      const split = computeRevenueSplit(Number(amountCents));
+      // Prefer the split the checkout route computed (stored in metadata);
+      // fall back to recomputing from the amount.
+      const platformFeeCents =
+        Number(session.metadata?.platformFeeCents) >= 0
+          ? Number(session.metadata.platformFeeCents)
+          : split.platformFeeCents;
+      const creatorCents =
+        Number(session.metadata?.creatorCents) >= 0
+          ? Number(session.metadata.creatorCents)
+          : split.creatorCents;
+      const payoutRoute = session.metadata?.payoutRoute === 'connect' ? 'connect' : 'platform_hold';
+      const paymentIntentId =
+        typeof session.payment_intent === 'string'
+          ? session.payment_intent
+          : session.payment_intent?.id || null;
+
+      const { duplicate } = await ledger.recordDonation({
+        streamerUid,
+        donorName,
+        message: message || '',
+        amountCents: Number(amountCents),
+        platformFeeCents,
+        creatorCents,
+        payoutRoute,
+        stripeSessionId: session.id,
+        stripePaymentIntentId: paymentIntentId,
+        stripeChargeId: null,
+      });
+      if (duplicate) {
+        // Stripe redelivered this event; money is already recorded and the
+        // alert already aired/queued. Do not double-credit or double-air.
+        console.log(`[Stripe Webhook] Duplicate chatscream session ${session.id}; skipped.`);
+        return;
+      }
+
+      // ── Moderation: fraud-screen, then queue ────────────────────────
+      const queue = getSharedScreamQueue();
+      const recentDonations = await ledger.recentDonations(streamerUid);
       const screamId = randomUUID();
+      const tier = amount >= 50 ? 'maximum' : amount >= 10 ? 'loud' : 'standard';
+      const queued = queue.enqueue(
+        streamerUid,
+        {
+          id: screamId,
+          donorName,
+          amount,
+          message: message || '',
+          tier,
+          streamerId: streamerUid,
+          timestamp: new Date().toISOString(),
+        },
+        recentDonations,
+      );
+
+      if (queued.status === 'rejected') {
+        // Paid but fraud-blocked: money stays in the ledger (a refund is a
+        // separate human decision); nothing airs, nothing is credited.
+        console.log(
+          `[Stripe Webhook] Scream ${screamId} fraud-blocked (${queued.rejectionReason}); no alert aired.`,
+        );
+        return;
+      }
+
+      if (queued.status === 'pending' || queue.isMuted(streamerUid)) {
+        // Held for the director (review mode / fraud review / muted show).
+        broadcastScreamQueued(streamerUid, {
+          ...queued,
+          streamerId: streamerUid,
+          timestamp: new Date(queued.createdAt).toISOString(),
+        });
+        return;
+      }
+
+      // Approved: credit the leaderboard, post the chat message, air it.
+      updateLeaderboardEntry(streamerUid, amount);
       addChatMessage({
         id: screamId,
         userId: 'system',
         username: 'ChatScream',
-        text: `🔥 ${donorName} sent a $${amount.toFixed(2)} ChatScream: "${message || ''}"`,
+        text: `🔥 ${donorName} sent a $${amount.toFixed(2)} ChatScream: "${queued.screenedMessage || ''}"`,
         isScream: true,
         screamTier: amount >= 50 ? 'maximum' : amount >= 10 ? 'loud' : 'normal',
         donorName,
@@ -219,17 +376,22 @@ async function handleCheckoutCompleted(session, { getUserByUid, putUser }) {
         createdAt: new Date().toISOString(),
         roomId: streamerUid,
       });
+      queue.markAired(streamerUid, screamId);
 
       broadcastScreamAlert(streamerUid, {
         id: screamId,
         donorName,
         amount,
-        message: message || '',
-        tier: amount >= 50 ? 'maximum' : amount >= 10 ? 'loud' : 'standard',
+        message: queued.screenedMessage,
+        tier,
         streamerId: streamerUid,
         timestamp: new Date().toISOString(),
       });
       flushState();
+      console.log(
+        `[Stripe Webhook] Scream ${screamId} recorded: $${amount.toFixed(2)} ` +
+          `(fee $${(platformFeeCents / 100).toFixed(2)}, creator $${(creatorCents / 100).toFixed(2)}, route ${payoutRoute})`,
+      );
     } catch (error) {
       console.error('[Stripe Webhook] Failed to process scream payment:', error);
       throw error;
@@ -337,6 +499,54 @@ async function handleInvoicePaid(invoice, eventId) {
 }
 
 async function handleChargeRefunded(charge, eventId) {
+  // ── Scream donation refund: reverse the ledger + leaderboard ────────
+  // A scream charge carries the payment intent the checkout route stored in
+  // the ledger. Refunds made from the dashboard call the same ledger path
+  // directly, so this handler is idempotent on the refund id.
+  try {
+    const { getSharedScreamLedger } = await import('../screamLedger.js');
+    const ledger = getSharedScreamLedger();
+    const paymentIntentId =
+      typeof charge.payment_intent === 'string'
+        ? charge.payment_intent
+        : charge.payment_intent?.id || null;
+    // The ledger is keyed per streamer; the refund event does not carry the
+    // streamer uid, so search by payment intent across known users is not
+    // possible here — instead the dashboard refund path records first and
+    // this handler covers refunds issued in the Stripe dashboard by
+    // matching on the charge's metadata when present.
+    const streamerUid = charge.metadata?.streamerUid || null;
+    if (streamerUid && charge.amount_refunded) {
+      // The real refund id when Stripe includes it (dedupe against
+      // dashboard-issued refunds); otherwise the event id (dedupe against
+      // redelivery of this same event).
+      const refundId = charge.refunds?.data?.[0]?.id || eventId;
+      const { transaction, duplicate, refundedCentsApplied } = await ledger.recordRefund({
+        streamerUid,
+        stripePaymentIntentId: paymentIntentId,
+        stripeChargeId: charge.id,
+        refundId,
+        amountCents: Number(charge.amount_refunded) || 0,
+        amountCentsIsCumulative: true,
+        reason: 'stripe_refund',
+      });
+      if (transaction && !duplicate && refundedCentsApplied > 0) {
+        const { reverseLeaderboardDonation } = await import('../store.js');
+        reverseLeaderboardDonation(streamerUid, refundedCentsApplied / 100);
+        const { getSharedScreamQueue } = await import('../screamQueue.js');
+        getSharedScreamQueue().reject(streamerUid, transaction.id, 'refunded');
+        console.log(
+          `[Stripe Webhook] Scream refund recorded for ${streamerUid}: $${(refundedCentsApplied / 100).toFixed(2)}`,
+        );
+        return;
+      }
+      if (transaction) return;
+    }
+  } catch (error) {
+    console.warn('[Stripe Webhook] Scream refund lookup failed:', error?.message || error);
+  }
+
+  // ── Subscription refund: reverse the affiliate commission ───────────
   const invoiceId = objectId(charge.invoice);
   if (!invoiceId) return;
   const record = await findUserByStripeId(charge.customer, '');
@@ -388,6 +598,77 @@ async function handlePaymentFailed(invoice, { putUser }) {
   };
   await putUser({ ...record, profile });
   console.log(`[Stripe Webhook] Payment failed for user ${record.uid}`);
+}
+
+/**
+ * Connect account.updated: refresh the stored onboarding snapshot so the
+ * donation route's payout-route decision tracks reality (a creator who
+ * finishes onboarding starts receiving destination charges immediately).
+ */
+async function handleConnectAccountUpdated(account, { putUser }) {
+  const record = await findUserByConnectAccountId(account.id);
+  if (!record) return;
+  const chargesEnabled = account.charges_enabled === true;
+  const payoutsEnabled = account.payouts_enabled === true;
+  const detailsSubmitted = account.details_submitted === true;
+  const profile = {
+    ...record.profile,
+    stripeConnectStatus: {
+      accountId: account.id,
+      onboardingComplete: detailsSubmitted && chargesEnabled && payoutsEnabled,
+      chargesEnabled,
+      payoutsEnabled,
+      detailsSubmitted,
+      requirementsDue: Array.isArray(account.requirements?.currently_due)
+        ? account.requirements.currently_due
+        : [],
+      updatedAt: new Date().toISOString(),
+    },
+  };
+  await putUser({ ...record, profile });
+  console.log(
+    `[Stripe Webhook] Connect account ${account.id} updated for ${record.uid}: ` +
+      `charges=${chargesEnabled} payouts=${payoutsEnabled}`,
+  );
+}
+
+/**
+ * Connect payout.paid / payout.failed: record the payout in the ledger.
+ * Connect payout events carry the connected account id on `event.account`.
+ */
+async function handleConnectPayout(payout, connectedAccountId) {
+  if (!connectedAccountId) return;
+  const record = await findUserByConnectAccountId(connectedAccountId);
+  if (!record) return;
+  const { getSharedScreamLedger } = await import('../screamLedger.js');
+  const ledger = getSharedScreamLedger();
+  await ledger.recordPayout({
+    streamerUid: record.uid,
+    payoutId: payout.id,
+    amountCents: Number(payout.amount) || 0,
+    status: payout.status,
+    arrivalDate: payout.arrival_date
+      ? new Date(payout.arrival_date * 1000).toISOString()
+      : null,
+    failureCode: payout.failure_code || null,
+  });
+  console.log(
+    `[Stripe Webhook] Connect payout ${payout.id} (${payout.status}) for ${record.uid}: $${((Number(payout.amount) || 0) / 100).toFixed(2)}`,
+  );
+}
+
+async function findUserByConnectAccountId(accountId) {
+  if (!accountId) return null;
+  try {
+    const { listUsers } = await import('../store.js');
+    const allUsers = await listUsers();
+    return (
+      allUsers.find((user) => user.profile?.stripeConnectAccountId === accountId) || null
+    );
+  } catch (error) {
+    console.warn('[Stripe Webhook] Unable to search users by Connect account:', error?.message || error);
+    return null;
+  }
 }
 
 async function findUserByStripeId(customerId, subscriptionId) {

@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq } from 'drizzle-orm';
 import * as schema from './db/schema.js';
 import { runDatabaseMigrations } from './db/migrate.js';
+import { decryptPlatformRecord, encryptPlatformRecord } from './services/credentialVault.js';
 
 const envDataDir = String(process.env.CHATSCREAM_DATA_DIR || '').trim();
 const defaultDataDir = process.env.VERCEL
@@ -563,9 +564,30 @@ export const setConnectedPlatform = async (uid, platform, value) => {
   const user = await getUserByUid(uid);
   if (user) {
     if (!user.profile.connectedPlatforms) user.profile.connectedPlatforms = {};
-    user.profile.connectedPlatforms[platform] = value;
+    // Credential fields (access/refresh tokens, stream keys) are
+    // encrypted at rest (server/services/credentialVault.js). Legacy
+    // plaintext rows decrypt transparently and re-encrypt on next write.
+    user.profile.connectedPlatforms[platform] = encryptPlatformRecord(value);
     await putUser(user);
   }
+};
+
+/** Forget one connected platform for a user (OAuth disconnect). Tokens are
+ *  revoked by the caller first where the provider supports it; this only
+ *  drops the stored record. */
+export const removeConnectedPlatform = async (uid, platform) => {
+  const user = await getUserByUid(uid);
+  if (user?.profile?.connectedPlatforms?.[platform]) {
+    delete user.profile.connectedPlatforms[platform];
+    await putUser(user);
+  }
+};
+
+/** Decrypting read of one connected platform (tokens usable as-is). */
+export const getConnectedPlatform = async (uid, platform) => {
+  const user = await getUserByUid(uid);
+  const record = user?.profile?.connectedPlatforms?.[platform] || null;
+  return record ? decryptPlatformRecord(record) : null;
 };
 
 // --- SCHEDULE OPERATIONS ---
@@ -705,6 +727,33 @@ export const setScreamBroadcaster = (fn) => {
 export const broadcastScreamAlert = (streamerUid, alert) => {
   if (_screamBroadcaster) _screamBroadcaster(streamerUid, alert);
 };
+
+// ── Scream moderation bridge ───────────────────────────────────────────
+// Set by server/index.js at startup so the webhook / director routes can
+// tell the studio an alert was HELD for review (type 'scream_queued'),
+// distinct from 'scream_alert' which means "air this now".
+let _screamQueuedBroadcaster = null;
+
+export const setScreamQueuedBroadcaster = (fn) => {
+  _screamQueuedBroadcaster = fn;
+};
+
+export const broadcastScreamQueued = (streamerUid, alert) => {
+  if (_screamQueuedBroadcaster) _screamQueuedBroadcaster(streamerUid, alert);
+};
+
+/**
+ * Reverse a donation total after a refund. Unlike updateLeaderboardEntry
+ * this does NOT change the scream count — the scream happened; only the
+ * money comes back. Totals are floored at zero.
+ */
+export const reverseLeaderboardDonation = (streamerUid, amount) =>
+  writeState((state) => {
+    if (!state.leaderboard) return;
+    const entry = state.leaderboard.find((e) => e.uid === streamerUid || e.username === streamerUid);
+    if (!entry) return;
+    entry.donated = Math.max(0, (entry.donated || 0) - amount);
+  });
 
 export const addChatMessage = (msg) =>
   writeState((state) => {

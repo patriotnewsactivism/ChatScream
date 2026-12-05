@@ -1,7 +1,7 @@
 /**
  * Remote director — authenticated production control from a second device
  * (ChatScream Assembly Bible Phase 3, item 14: professional production
- * tools).
+ * tools; Phase 4, item 15: cloud production).
  *
  * Flow:
  * 1. The studio host issues a director token (POST /api/director/token,
@@ -13,6 +13,13 @@
  * 3. The studio host validates every incoming command with
  *    `isDirectorCommand` and dispatches only known commands. Unknown or
  *    malformed payloads are dropped and logged, never executed.
+ *
+ * Cloud production (item 15): when the room is bound to a cloud session
+ * (roomId === the cloud session id), the API also forwards the worker
+ * commands — `standby`, `playlist-next`, `switch-source` — to the worker
+ * job (see server/commercial/directorCloudBridge.js). The worker
+ * re-validates them before applying. Local-only commands (take, cut,
+ * select-scene, …) are never forwarded; they are for the studio host.
  *
  * The transport (WebSocket) is injectable so the session is unit-tested
  * without a server.
@@ -34,7 +41,18 @@ export type DirectorCommand =
   | { type: 'save-clip'; seconds?: number }
   | { type: 'teleprompter'; command: TeleprompterCommand }
   | { type: 'tally'; sourceId: string; state: 'program' | 'preview' | 'off' }
-  | { type: 'ping' };
+  | { type: 'ping' }
+  // Cloud production (item 15): executed by the worker job, not the host.
+  | { type: 'standby'; active: boolean }
+  | { type: 'playlist-next' }
+  | { type: 'switch-source'; source: Record<string, unknown> };
+
+/** Commands the API forwards to a bound worker job (never host-only ones). */
+export const CLOUD_DIRECTOR_COMMAND_TYPES = ['standby', 'playlist-next', 'switch-source'] as const;
+
+export function isCloudDirectorCommand(command: DirectorCommand): boolean {
+  return (CLOUD_DIRECTOR_COMMAND_TYPES as readonly string[]).includes(command.type);
+}
 
 export type DirectorMessage =
   | { type: 'director:auth'; token: string }
@@ -52,6 +70,8 @@ export function isDirectorCommand(value: unknown): value is DirectorCommand {
     command?: unknown;
     sourceId?: unknown;
     state?: unknown;
+    active?: unknown;
+    source?: unknown;
   };
   switch (cmd.type) {
     case 'take':
@@ -59,7 +79,14 @@ export function isDirectorCommand(value: unknown): value is DirectorCommand {
     case 'toggle-mic':
     case 'toggle-captions':
     case 'ping':
+    case 'playlist-next':
       return true;
+    case 'standby':
+      return typeof cmd.active === 'boolean';
+    case 'switch-source':
+      return (
+        cmd.source !== null && typeof cmd.source === 'object' && Object.keys(cmd.source).length > 0
+      );
     case 'select-scene':
       return typeof cmd.sceneId === 'string' && cmd.sceneId.length > 0;
     case 'set-layout':

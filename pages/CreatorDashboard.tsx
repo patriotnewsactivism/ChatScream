@@ -21,6 +21,19 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { Platform } from '../types';
 import { createCheckoutSession, getPlanById, PRICING_PLANS } from '../services/stripe';
+import {
+  formatCents,
+  getConnectStatus,
+  listConnectPayouts,
+  listScreamTransactions,
+  refreshConnectOnboarding,
+  refundScreamDonation,
+  startConnectOnboarding,
+  type ConnectStatusResult,
+  type ScreamPayout,
+  type ScreamSummary,
+  type ScreamTransaction,
+} from '../services/screamPayouts';
 import BackendStatusCard from '../components/BackendStatusCard';
 import AuthStatusBanner from '../components/AuthStatusBanner';
 import {
@@ -45,6 +58,16 @@ const CreatorDashboard: React.FC = () => {
   const [checkoutSuccess, setCheckoutSuccess] = useState(false);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [disconnectError, setDisconnectError] = useState('');
+  // ── Chat Screamer monetization (item 20) ─────────────────────────────
+  const [connectStatus, setConnectStatus] = useState<ConnectStatusResult | null>(null);
+  const [connectLoading, setConnectLoading] = useState(false);
+  const [connectError, setConnectError] = useState('');
+  const [transactions, setTransactions] = useState<ScreamTransaction[]>([]);
+  const [screamSummary, setScreamSummary] = useState<ScreamSummary | null>(null);
+  const [payouts, setPayouts] = useState<ScreamPayout[]>([]);
+  const [monetizationLoading, setMonetizationLoading] = useState(false);
+  const [refundingId, setRefundingId] = useState<string | null>(null);
+  const [refundError, setRefundError] = useState('');
   const plan = userProfile?.subscription?.plan || 'free';
   const planLabel = getPlanById(plan)?.name || 'Free';
   const referralCode = userProfile?.affiliate?.code || '';
@@ -108,6 +131,86 @@ const CreatorDashboard: React.FC = () => {
     };
     fetchData();
   }, [userProfile?.uid]);
+
+  // ── Chat Screamer monetization data ────────────────────────────────────
+  useEffect(() => {
+    if (!userProfile?.uid || !sessionToken) return;
+    const loadMonetization = async () => {
+      setMonetizationLoading(true);
+      try {
+        const [statusResult, ledgerResult] = await Promise.allSettled([
+          getConnectStatus(sessionToken),
+          listScreamTransactions(sessionToken, 50),
+        ]);
+        if (statusResult.status === 'fulfilled') {
+          setConnectStatus(statusResult.value);
+          // Payouts only exist once a Connect account does.
+          if (statusResult.value.connected) {
+            const payoutsResult = await listConnectPayouts(sessionToken).catch(() => ({
+              payouts: [],
+            }));
+            setPayouts(payoutsResult.payouts);
+          }
+        }
+        if (ledgerResult.status === 'fulfilled') {
+          setTransactions(ledgerResult.value.transactions);
+          setScreamSummary(ledgerResult.value.summary);
+        }
+      } catch {
+        // Dashboard shows defaults; errors surface on the actions themselves.
+      } finally {
+        setMonetizationLoading(false);
+      }
+    };
+    loadMonetization();
+  }, [userProfile?.uid, sessionToken]);
+
+  const handleConnectOnboarding = async () => {
+    if (!sessionToken) return;
+    setConnectLoading(true);
+    setConnectError('');
+    try {
+      const base = window.location.origin;
+      const result = connectStatus?.connected
+        ? await refreshConnectOnboarding(
+            sessionToken,
+            `${base}/dashboard?connect=done`,
+            `${base}/dashboard?connect=refresh`,
+          )
+        : await startConnectOnboarding(
+            sessionToken,
+            `${base}/dashboard?connect=done`,
+            `${base}/dashboard?connect=refresh`,
+          );
+      window.location.href = result.url;
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Could not start onboarding.');
+      setConnectLoading(false);
+    }
+  };
+
+  const handleRefund = async (transaction: ScreamTransaction) => {
+    if (!sessionToken || refundingId) return;
+    const confirmed = window.confirm(
+      `Refund ${formatCents(transaction.amountCents - transaction.refundedCents)} to ${transaction.donorName}? The alert will be pulled from the queue if it has not aired.`,
+    );
+    if (!confirmed) return;
+    setRefundingId(transaction.id);
+    setRefundError('');
+    try {
+      const result = await refundScreamDonation(sessionToken, transaction.id);
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === transaction.id ? result.transaction : t)),
+      );
+      const ledgerResult = await listScreamTransactions(sessionToken, 50);
+      setTransactions(ledgerResult.transactions);
+      setScreamSummary(ledgerResult.summary);
+    } catch (err) {
+      setRefundError(err instanceof Error ? err.message : 'Refund failed.');
+    } finally {
+      setRefundingId(null);
+    }
+  };
 
   const handleUpgrade = async () => {
     if (!nextPlan || !userProfile) return;
@@ -516,11 +619,180 @@ const CreatorDashboard: React.FC = () => {
                 <h3 className="font-semibold">Monetization</h3>
               </div>
               <p className="text-sm text-gray-300">
-                Track chat screamers, donations, and payouts at a glance.
+                Donations pay out to your Stripe account. Connect onboarding takes a few minutes;
+                until then donations are collected by the platform and held for you.
               </p>
-              <div className="mt-2 flex items-center gap-2 text-xs text-gray-400">
-                <ShieldCheck size={14} /> Secure payouts configured
+
+              {/* Connect onboarding status */}
+              <div className="mt-3 space-y-2">
+                {monetizationLoading ? (
+                  <p className="text-xs text-gray-400 flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin" /> Loading payout status…
+                  </p>
+                ) : connectStatus?.connected ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <ShieldCheck
+                        size={14}
+                        className={
+                          connectStatus.status?.onboardingComplete
+                            ? 'text-emerald-400'
+                            : 'text-amber-400'
+                        }
+                      />
+                      {connectStatus.status?.onboardingComplete ? (
+                        <span className="text-emerald-300">
+                          Payouts connected — donations go straight to your Stripe account.
+                        </span>
+                      ) : (
+                        <span className="text-amber-300">
+                          Onboarding incomplete — finish the Stripe steps to receive payouts.
+                        </span>
+                      )}
+                    </div>
+                    {connectStatus.status &&
+                      connectStatus.status.requirementsDue.length > 0 && (
+                        <p className="text-xs text-gray-400">
+                          Still needed: {connectStatus.status.requirementsDue.join(', ')}
+                        </p>
+                      )}
+                    {!connectStatus.status?.onboardingComplete && (
+                      <button
+                        onClick={handleConnectOnboarding}
+                        disabled={connectLoading}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-60"
+                      >
+                        {connectLoading ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <ExternalLink size={14} />
+                        )}
+                        Continue Stripe onboarding
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs text-gray-400">
+                      No payout account yet. Donations are held by the platform until you connect.
+                    </p>
+                    <button
+                      onClick={handleConnectOnboarding}
+                      disabled={connectLoading}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-60"
+                    >
+                      {connectLoading ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <ExternalLink size={14} />
+                      )}
+                      Connect Stripe payouts
+                    </button>
+                  </div>
+                )}
+                {connectError && <p className="text-xs text-red-400">{connectError}</p>}
               </div>
+
+              {/* Totals */}
+              {screamSummary && (
+                <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                  <div className="bg-dark-950/60 rounded-lg p-2">
+                    <p className="text-sm font-bold text-white">
+                      {formatCents(screamSummary.grossCents)}
+                    </p>
+                    <p className="text-[11px] text-gray-400">Donated</p>
+                  </div>
+                  <div className="bg-dark-950/60 rounded-lg p-2">
+                    <p className="text-sm font-bold text-emerald-300">
+                      {formatCents(screamSummary.netCreatorCents)}
+                    </p>
+                    <p className="text-[11px] text-gray-400">Your share</p>
+                  </div>
+                  <div className="bg-dark-950/60 rounded-lg p-2">
+                    <p className="text-sm font-bold text-white">
+                      {formatCents(screamSummary.paidOutCents)}
+                    </p>
+                    <p className="text-[11px] text-gray-400">Paid out</p>
+                  </div>
+                </div>
+              )}
+              {screamSummary && screamSummary.heldCents > 0 && (
+                <p className="text-xs text-amber-300 mt-2">
+                  {formatCents(screamSummary.heldCents)} held — finish Stripe onboarding to
+                  release it to your payouts.
+                </p>
+              )}
+
+              {/* Transaction history */}
+              <div className="mt-4">
+                <h4 className="text-xs font-semibold text-gray-300 mb-2">
+                  Recent donations {transactions.length > 0 && `(${transactions.length})`}
+                </h4>
+                {transactions.length === 0 ? (
+                  <p className="text-xs text-gray-500">
+                    No donations yet. Share your ChatScream link to start receiving screams.
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                    {transactions.map((tx) => (
+                      <li
+                        key={tx.id}
+                        className="flex items-center justify-between gap-2 text-xs bg-dark-950/60 rounded-lg px-2.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-white">{tx.donorName}</span>
+                          <span className="text-gray-400"> · {formatCents(tx.amountCents)}</span>
+                          {tx.payoutRoute === 'platform_hold' && (
+                            <span className="text-amber-300"> · held</span>
+                          )}
+                          {tx.status !== 'paid' && (
+                            <span className="text-red-300"> · {tx.status.replace('_', ' ')}</span>
+                          )}
+                          <span className="block text-gray-500 truncate">
+                            {new Date(tx.createdAt).toLocaleDateString()} · your share{' '}
+                            {formatCents(tx.creatorCents)}
+                          </span>
+                        </div>
+                        {tx.status !== 'refunded' && (
+                          <button
+                            onClick={() => handleRefund(tx)}
+                            disabled={refundingId === tx.id}
+                            className="shrink-0 px-2 py-1 rounded-md bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold disabled:opacity-60"
+                          >
+                            {refundingId === tx.id ? '…' : 'Refund'}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {refundError && <p className="text-xs text-red-400 mt-2">{refundError}</p>}
+              </div>
+
+              {/* Payouts */}
+              {payouts.length > 0 && (
+                <div className="mt-4">
+                  <h4 className="text-xs font-semibold text-gray-300 mb-2">Payouts</h4>
+                  <ul className="space-y-1.5">
+                    {payouts.map((payout) => (
+                      <li
+                        key={payout.id}
+                        className="flex items-center justify-between gap-2 text-xs bg-dark-950/60 rounded-lg px-2.5 py-2"
+                      >
+                        <span className="font-semibold text-white">
+                          {formatCents(payout.amountCents)}
+                        </span>
+                        <span className="text-gray-400 capitalize">{payout.status}</span>
+                        {payout.arrivalDate && (
+                          <span className="text-gray-500">
+                            {new Date(payout.arrivalDate).toLocaleDateString()}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
 
             {leaderboardStats && (
