@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import path from 'node:path';
 import fs from 'node:fs';
 import multer from 'multer';
+import Stripe from 'stripe';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import {
@@ -292,6 +293,83 @@ const requireAuth = asyncHandler(async (req, res, next) => {
   req.auth = { session, record: enforcedRecord, profile: enforcedProfile, token };
   next();
 });
+
+
+// ── Stripe Checkout (paid plans) ──────────────────────────────────────────
+// The frontend POSTs here when a member picks a plan ("Choose Starter") with
+// { priceId, userId, userEmail, successUrl, cancelUrl, referralCode } and
+// expects { url } back (it redirects the browser to the Stripe page).
+// Price IDs are the live Stripe prices already mapped in webhooks/stripe.js.
+// Returns 503 while STRIPE_SECRET_KEY is not configured on the server.
+const BILLING_PRICE_TO_PLAN = Object.freeze({
+  price_1U4uH8Q38lVRBBaogRLIp28w: 'pro', // Starter $19
+  price_1U4uH9Q38lVRBBaoUmGHtu4p: 'expert', // Creator legacy $29
+  price_1U7PZkQ38lVRBBao8s6AHo1O: 'expert', // Creator $39
+  price_1U4uH9Q38lVRBBaoARXrq46a: 'enterprise', // Pro legacy $59
+  price_1U7PZpQ38lVRBBao4VjArshi: 'enterprise', // Pro $79
+  price_1U7PZuQ38lVRBBaoUb0prwoJ: 'business', // Business $149
+});
+
+const getStripeClient = () => {
+  const key = String(process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!key) return null;
+  return new Stripe(key, { apiVersion: '2023-10-16' });
+};
+
+const isSafeCheckoutRedirectUrl = (value) => {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.protocol === 'https:') {
+      return url.hostname === 'chatscream.live' || url.hostname.endsWith('.chatscream.live');
+    }
+    if (url.protocol === 'http:') {
+      return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
+app.post(
+  '/api/billing/create-checkout',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const stripe = getStripeClient();
+    if (!stripe) {
+      res.status(503).json({ message: 'Payments are not configured yet. The Stripe secret key is missing on the server.' });
+      return;
+    }
+    const priceId = String(req.body?.priceId || '').trim();
+    const plan = BILLING_PRICE_TO_PLAN[priceId];
+    if (!plan) {
+      res.status(400).json({ message: 'Unknown plan price.' });
+      return;
+    }
+    // The authenticated user is authoritative; ignore any userId in the body.
+    const uid = req.auth.record.uid;
+    const email = String(req.body?.userEmail || req.auth.record.email || '').trim();
+    const successUrl = isSafeCheckoutRedirectUrl(req.body?.successUrl)
+      ? req.body.successUrl
+      : 'https://chatscream.live/?checkout=success';
+    const cancelUrl = isSafeCheckoutRedirectUrl(req.body?.cancelUrl)
+      ? req.body.cancelUrl
+      : 'https://chatscream.live/?checkout=cancelled';
+    const referralCode = String(req.body?.referralCode || '').trim();
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      client_reference_id: uid,
+      customer_email: email || undefined,
+      line_items: [{ price: priceId, quantity: 1 }],
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+      allow_promotion_codes: true,
+      metadata: { uid, plan, referralCode },
+      subscription_data: { metadata: { uid, plan } },
+    });
+    res.json({ url: session.url, sessionId: session.id });
+  }),
+);
 
 app.use('/api/public/commercial', publicCommercialRouter);
 app.use('/api/cloud-v2', requireAuth, commercialRouter);
@@ -2710,5 +2788,24 @@ app.get('/api/cloud-streaming/status', requireAuth, (req, res) => {
     defaultEstimate,
   });
 });
+
+
+// ── Serve the built Vite frontend (fullstack single-server deploy) ────────
+// The fullstack Docker target copies the Vite build into ./dist. Without
+// this the Express app has no route for / and answers 404 (the stale Dec 3
+// image had no dist at all; a fullstack image would have dist but nothing
+// serving it). Only non-API, non-WebSocket GETs without a file extension
+// fall through to index.html (SPA client-side routing). API/WebSocket paths
+// keep falling through to Express's default 404.
+const distDir = path.resolve(process.cwd(), 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) return next();
+    if (/\.[a-zA-Z0-9]+$/.test(req.path)) return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
 
 export default app;

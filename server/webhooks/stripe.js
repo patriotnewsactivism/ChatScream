@@ -249,7 +249,13 @@ async function handleCheckoutCompleted(session, { getUserByUid, putUser }) {
     return;
   }
 
-  const plan = await resolvePlanFromCheckoutSession(session);
+  let plan = await resolvePlanFromCheckoutSession(session);
+  // checkout.session.completed events do not include line_items unless
+  // expanded, so fall back to the plan the create-checkout endpoint stored
+  // in the session metadata (validated against the known plan ids).
+  if (!plan && ['pro', 'expert', 'enterprise', 'business'].includes(session.metadata?.plan)) {
+    plan = session.metadata.plan;
+  }
 
   const profile = {
     ...record.profile,
