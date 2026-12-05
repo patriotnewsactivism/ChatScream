@@ -17,6 +17,10 @@ import {
   Loader2,
   Trophy,
   Users,
+  FolderOpen,
+  Film,
+  CalendarClock,
+  BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { Platform } from '../types';
@@ -35,6 +39,9 @@ import {
   type ScreamTransaction,
 } from '../services/screamPayouts';
 import BackendStatusCard from '../components/BackendStatusCard';
+import { useSceneProjects } from '../hooks/useSceneProjects';
+import { resetOnboarding } from '../components/OnboardingWalkthrough';
+import LocaleSwitcher from '../components/LocaleSwitcher';
 import AuthStatusBanner from '../components/AuthStatusBanner';
 import {
   getAnalyticsOverview,
@@ -48,6 +55,7 @@ import {
 
 const CreatorDashboard: React.FC = () => {
   const navigate = useNavigate();
+  const { projects } = useSceneProjects();
   const { userProfile, logout, sessionToken, refreshProfile } = useAuth();
   const [upgrading, setUpgrading] = useState(false);
   const [upgradeError, setUpgradeError] = useState('');
@@ -331,6 +339,82 @@ const CreatorDashboard: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Your work — projects, recordings, schedules, analytics (item 25) */}
+        <section aria-labelledby="your-work-heading">
+          <h2 id="your-work-heading" className="text-xl font-bold mb-3">Your work</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              onClick={() => navigate('/studio')}
+              className="p-5 rounded-2xl border border-gray-800 bg-dark-800/70 text-left hover:border-brand-500"
+            >
+              <FolderOpen size={20} className="text-brand-400" />
+              <p className="font-semibold mt-2">Projects</p>
+              <p className="text-sm text-gray-400">
+                {projects.length} saved project{projects.length === 1 ? '' : 's'} on this device
+              </p>
+              {projects.slice(0, 3).map((project) => (
+                <p key={project.id} className="text-xs text-gray-500 truncate">
+                  {project.name}
+                </p>
+              ))}
+            </button>
+            <button
+              onClick={() => navigate('/recordings')}
+              className="p-5 rounded-2xl border border-gray-800 bg-dark-800/70 text-left hover:border-brand-500"
+            >
+              <Film size={20} className="text-brand-400" />
+              <p className="font-semibold mt-2">Recordings</p>
+              <p className="text-sm text-gray-400">Cloud recordings and retention</p>
+            </button>
+            <div className="p-5 rounded-2xl border border-gray-800 bg-dark-800/70">
+              <CalendarClock size={20} className="text-brand-400" />
+              <p className="font-semibold mt-2">Schedules</p>
+              <p className="text-sm text-gray-400">
+                {schedules.length} upcoming broadcast{schedules.length === 1 ? '' : 's'}
+              </p>
+            </div>
+            <div className="p-5 rounded-2xl border border-gray-800 bg-dark-800/70">
+              <BarChart3 size={20} className="text-brand-400" />
+              <p className="font-semibold mt-2">Analytics</p>
+              <p className="text-sm text-gray-400">
+                {analytics ? `${analytics.totalStreams} broadcasts recorded` : 'No broadcasts yet'}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Account & help nav (item 25) */}
+        <nav aria-label="Account and help" className="flex gap-2 flex-wrap items-center">
+          {[
+            ['/account', 'Account'],
+            ['/subscription', 'Subscription'],
+            ['/team', 'Team'],
+            ['/privacy', 'Privacy'],
+            ['/support', 'Support'],
+            ['/docs', 'Help & docs'],
+          ].map(([path, label]) => (
+            <button
+              key={path}
+              onClick={() => navigate(path)}
+              className="px-3 py-1.5 rounded-lg bg-dark-800 border border-gray-700 hover:border-brand-500 text-sm"
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            onClick={() => {
+              resetOnboarding();
+              navigate('/studio');
+            }}
+            className="px-3 py-1.5 rounded-lg bg-dark-800 border border-gray-700 hover:border-brand-500 text-sm"
+          >
+            Replay studio tour
+          </button>
+          <span className="ml-auto">
+            <LocaleSwitcher />
+          </span>
+        </nav>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="p-4 rounded-xl border border-gray-800 bg-dark-800/70">

@@ -27,6 +27,21 @@ export const SCREEN_SOURCE_ID = 'screen:display';
 /** Stable registry id for a connected guest camera. */
 export const guestSourceId = (guestId: string): string => `guest:${guestId}`;
 
+/**
+ * Stable registry id for a virtual anchor (Phase 6, item 23).
+ * Deterministic (`avatar:<personaId>`) so a scene source bound to it
+ * rebinds when the same avatar reconnects — the same rule guest cameras
+ * use (`guest:<guestId>`).
+ */
+export const avatarSourceId = (personaId: string): string => `avatar:${personaId}`;
+
+/** The persona id behind an `avatar:<id>` registry id, or null. */
+export function parseAvatarSourceId(sourceId: string): string | null {
+  return sourceId.startsWith('avatar:') && sourceId.length > 'avatar:'.length
+    ? sourceId.slice('avatar:'.length)
+    : null;
+}
+
 const nowIso = () => new Date().toISOString();
 
 const newSourceId = (kind: SourceKind) =>
@@ -159,6 +174,30 @@ export class SourceRegistry {
       kind: 'guest',
       name: displayName?.trim() || `Guest ${guestId.slice(0, 8)}`,
       url: inviteUrl,
+    });
+  }
+
+  /**
+   * Register a virtual anchor (Phase 6, item 23). The id is deterministic
+   * (`avatar:<personaId>`) so a scene source bound to it rebinds when the
+   * same avatar reconnects, and so the compositor can resolve the live
+   * element from the scene source's deviceId. The live feed is attached
+   * separately with attachLiveStream — the registry never stores media.
+   */
+  registerAvatarSource(
+    personaId: string,
+    name: string,
+    avatar?: import('../types').AvatarSourceConfig,
+    feedUrl?: string,
+  ): SourceRegistryEntry {
+    return this.registerSource({
+      id: avatarSourceId(personaId),
+      kind: 'avatar',
+      name: name.trim() || `Avatar ${personaId}`,
+      url: feedUrl ?? avatar?.feedUrl,
+      volume: avatar?.audio.volume,
+      isMuted: avatar?.audio.isMuted,
+      avatar,
     });
   }
 

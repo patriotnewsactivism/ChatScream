@@ -176,6 +176,19 @@ const baseState = () => ({
   leaderboard: [],
   schedules: {},
   scenes: {},
+  // Journalism workspace (Assembly Bible item 24): cases, source
+  // documents + highlights, timestamped evidence markers, investigative
+  // timeline events, broadcast transcripts and protected research notes.
+  // Local-first like media/schedules/scenes; Postgres holds identity only.
+  journalism: {
+    cases: {},
+    documents: {},
+    markers: {},
+    timeline: {},
+    transcripts: {},
+    notes: {},
+    redactions: {},
+  },
   passwordResetTokens: {},
 });
 
@@ -335,6 +348,132 @@ export const removeSession = async (token) => {
   writeState((state) => {
     delete state.sessions[token];
   });
+};
+
+/**
+ * List a user's sessions (Assembly Bible item 25: session management).
+ * Sessions are 1h TTL and keyed by token, so this scans the session store
+ * for the uid — bounded (2,000 keys) so a large Redis keyspace cannot hang
+ * the account page. Each entry is { token, uid, expiresAt }; the client
+ * only ever sees a token preview, never the full token.
+ */
+export const listSessionsByUid = async (uid) => {
+  if (!uid) return [];
+  if (managedIdentityEnabled) {
+    const { redis, pool } = await getIdentityClients();
+    if (redis) {
+      const tokens = [];
+      let cursor = '0';
+      do {
+        const [next, keys] = await redis.scan(
+          cursor,
+          'MATCH',
+          'chatscream:session:*',
+          'COUNT',
+          200,
+        );
+        cursor = next;
+        for (const key of keys) tokens.push(key.slice('chatscream:session:'.length));
+        if (tokens.length > 2000) break;
+      } while (cursor !== '0');
+      if (tokens.length === 0) return [];
+      const raw = await redis.mget(tokens.map(sessionKey));
+      return raw
+        .map((value) => {
+          try {
+            return value ? JSON.parse(value) : null;
+          } catch {
+            return null;
+          }
+        })
+        .filter((session) => session && session.uid === uid);
+    }
+    const result = await pool.query(
+      "SELECT data FROM chatscream_sessions WHERE data->>'uid' = $1",
+      [uid],
+    );
+    return result.rows.map((row) => row.data).filter(Boolean);
+  }
+  ensureManagedIdentityAvailable();
+  return Object.values(loadState().sessions || {}).filter((session) => session?.uid === uid);
+};
+
+/** Revoke every session for `uid` except `keepToken` (the current one). */
+export const removeSessionsByUidExcept = async (uid, keepToken) => {
+  const sessions = await listSessionsByUid(uid);
+  let removed = 0;
+  for (const session of sessions) {
+    if (session?.token && session.token !== keepToken) {
+      await removeSession(session.token);
+      removed += 1;
+    }
+  }
+  return removed;
+};
+
+/**
+ * Delete a user record and all of their sessions (account deletion,
+ * item 25). Returns true when a record existed.
+ */
+export const deleteUser = async (uid) => {
+  if (!uid) return false;
+  if (managedIdentityEnabled) {
+    const { db } = await getIdentityClients();
+    await db.delete(schema.users).where(eq(schema.users.uid, uid));
+    const sessions = await listSessionsByUid(uid);
+    for (const session of sessions) {
+      if (session?.token) await removeSession(session.token);
+    }
+    return true;
+  }
+  ensureManagedIdentityAvailable();
+  const record = loadState().users[uid] || null;
+  writeState((state) => {
+    if (record) delete state.usersByEmail[normalizeEmail(record.email)];
+    delete state.users[uid];
+    for (const [token, session] of Object.entries(state.sessions || {})) {
+      if (session?.uid === uid) delete state.sessions[token];
+    }
+  });
+  return Boolean(record);
+};
+
+// --- SUPPORT REQUESTS (item 25) -------------------------------------------------
+// Operational data, not identity: file-backed in server/data regardless of
+// identity mode, same pattern as the scream ledger's JSONL file.
+const SUPPORT_FILE = path.join(DATA_DIR, 'support-requests.json');
+
+const loadSupportRequests = () => {
+  try {
+    if (!fs.existsSync(SUPPORT_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(SUPPORT_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const addSupportRequest = (entry) => {
+  const record = {
+    id: randomUUID(),
+    createdAt: nowIso(),
+    status: 'open',
+    ...entry,
+  };
+  const all = loadSupportRequests();
+  all.push(record);
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(SUPPORT_FILE, JSON.stringify(all, null, 2));
+  return record;
+};
+
+/** Newest first. Admins see all; users see only their own email's requests. */
+export const listSupportRequests = ({ email, limit = 100 } = {}) => {
+  const all = loadSupportRequests();
+  const filtered = email
+    ? all.filter((item) => normalizeEmail(item.email) === normalizeEmail(email))
+    : all;
+  return filtered.slice(-Math.max(1, limit)).reverse();
 };
 
 // --- PASSWORD RESET TOKEN OPERATIONS ---
@@ -557,6 +696,12 @@ export const getOwnProfile = (record) => ({
   usage: record.profile?.usage,
   affiliate: record.profile?.affiliate,
   settings: record.profile?.settings,
+  // Item 25: MFA status (never the secret), team role and retention prefs.
+  // The TOTP secret lives in profile.mfa.secret and is never serialized.
+  mfa: { enabled: Boolean(record.profile?.mfa?.enabled) },
+  teamRole: record.profile?.teamRole || null,
+  teamOwnerUid: record.profile?.teamOwnerUid || null,
+  retention: record.profile?.retention || null,
   connectedPlatforms: getConnectedPlatformsSummary(record.profile?.connectedPlatforms),
 });
 
@@ -629,6 +774,101 @@ export const deleteScene = (id) =>
   writeState((state) => {
     if (state.scenes) delete state.scenes[id];
   });
+
+// ── Journalism workspace (Assembly Bible item 24) ────────────────────────
+// Local-first store, same pattern as schedules/scenes. Every record is
+// owned by a user id; research notes live here and are never included in
+// a public export (the router strips them before responding).
+
+const journalismState = () => {
+  const state = loadState();
+  if (!state.journalism) {
+    state.journalism = {
+      cases: {},
+      documents: {},
+      markers: {},
+      timeline: {},
+      transcripts: {},
+      notes: {},
+      redactions: {},
+    };
+  }
+  return state.journalism;
+};
+
+const journalismCollection = (key) => {
+  const journal = journalismState();
+  if (!journal[key]) journal[key] = {};
+  return journal[key];
+};
+
+export const listJournalismCases = (userId) => {
+  const all = journalismCollection('cases');
+  return Object.values(all).filter((c) => c.userId === userId);
+};
+
+export const getJournalismCase = (id) => journalismCollection('cases')[id] || null;
+
+export const putJournalismCase = (record) => putJournalismRecord('cases', record);
+
+export const deleteJournalismCase = (id) =>
+  writeState(() => {
+    const journal = journalismCollection('cases');
+    delete journal[id];
+    for (const key of ['documents', 'markers', 'timeline', 'transcripts', 'notes', 'redactions']) {
+      const collection = journalismCollection(key);
+      for (const [recordId, record] of Object.entries(collection)) {
+        if (record.caseId === id) delete collection[recordId];
+      }
+    }
+  });
+
+const putJournalismRecord = (key, record) =>
+  writeState(() => {
+    journalismCollection(key)[record.id] = record;
+  });
+
+const deleteJournalismRecord = (key, id) =>
+  writeState(() => {
+    delete journalismCollection(key)[id];
+  });
+
+const listJournalismRecords = (key, caseId) =>
+  Object.values(journalismCollection(key)).filter((r) => r.caseId === caseId);
+
+export const listJournalismDocuments = (caseId) => listJournalismRecords('documents', caseId);
+export const getJournalismDocument = (id) => journalismCollection('documents')[id] || null;
+export const putJournalismDocument = (record) => putJournalismRecord('documents', record);
+export const deleteJournalismDocument = (id) => deleteJournalismRecord('documents', id);
+
+export const listJournalismMarkers = (caseId) => listJournalismRecords('markers', caseId);
+export const putJournalismMarker = (record) => putJournalismRecord('markers', record);
+export const deleteJournalismMarker = (id) => deleteJournalismRecord('markers', id);
+
+export const listJournalismTimeline = (caseId) => listJournalismRecords('timeline', caseId);
+export const putJournalismTimelineEvent = (record) => putJournalismRecord('timeline', record);
+export const deleteJournalismTimelineEvent = (id) => deleteJournalismRecord('timeline', id);
+
+export const listJournalismTranscriptChunks = (caseId) =>
+  listJournalismRecords('transcripts', caseId).sort((a, b) => a.timestamp - b.timestamp);
+export const putJournalismTranscriptChunk = (record) => putJournalismRecord('transcripts', record);
+export const clearJournalismTranscript = (caseId) =>
+  writeState(() => {
+    const collection = journalismCollection('transcripts');
+    for (const [recordId, record] of Object.entries(collection)) {
+      if (record.caseId === caseId) delete collection[recordId];
+    }
+  });
+
+export const listJournalismNotes = (caseId) => listJournalismRecords('notes', caseId);
+export const putJournalismNote = (record) => putJournalismRecord('notes', record);
+export const deleteJournalismNote = (id) => deleteJournalismRecord('notes', id);
+
+export const listJournalismRedactions = (caseId) => listJournalismRecords('redactions', caseId);
+export const listJournalismRedactionsForRecording = (recordingId) =>
+  Object.values(journalismCollection('redactions')).filter((r) => r.recordingId === recordingId);
+export const putJournalismRedaction = (record) => putJournalismRecord('redactions', record);
+export const getJournalismRedaction = (id) => journalismCollection('redactions')[id] || null;
 
 export const seedLeaderboard = () =>
   writeState((state) => {

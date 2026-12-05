@@ -63,8 +63,9 @@ export interface FrameState {
   /** Resolve a cached video element for a URL (asset cache). */
   resolveVideo: (url: string | undefined) => HTMLVideoElement | null;
   /**
-   * Resolve the live video element for a guest-camera scene source, by the
-   * source's deviceId (`guest:<guestId>`). Optional — scenes without guest
+   * Resolve the live video element for a guest-camera or virtual-anchor
+   * scene source, by the source's deviceId (`guest:<guestId>` or
+   * `avatar:<personaId>`). Optional — scenes without guest/avatar
    * sources never call it.
    */
   resolveGuest?: (source: SceneSource) => HTMLVideoElement | null;

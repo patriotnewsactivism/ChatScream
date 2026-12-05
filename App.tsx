@@ -9,6 +9,8 @@ import {
   MediaType,
   BrandingSettings,
   Scene,
+  AvatarPersona,
+  AvatarAudioConfig,
 } from './types';
 import { useAudioPipeline } from './hooks/useAudioPipeline';
 import { useMobileLayout } from './hooks/useMobileLayout';
@@ -32,11 +34,21 @@ import {
 } from './services/broadcastSession';
 import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
+import { useJournalismWorkspace } from './hooks/useJournalismWorkspace';
+import { useAIProducer } from './hooks/useAIProducer';
+import { MockAvatarProvider, type AvatarSession } from './services/avatarProviders';
+import {
+  STUDIO_PERSONAS,
+  defaultAvatarAudio,
+  sendAvatarScript,
+  type VirtualStudioLayoutId,
+} from './services/avatarSources';
+import type { ActiveAvatar } from './components/AvatarStudioPanel';
 import { useScenes } from './hooks/useScenes';
 import { useRundown } from './hooks/useRundown';
 import { sourceRegistry } from './services/sourceRegistry';
 import { setNativeBroadcastLive } from './services/nativeBridge';
-import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
+import CanvasCompositor, { CanvasRef, CanvasResolution, AvatarVideoInput } from './components/CanvasCompositor';
 import ProgramPreview from './components/ProgramPreview';
 import DirectorMode from './components/DirectorMode';
 import DestinationManager from './components/DestinationManager';
@@ -172,6 +184,14 @@ import {
   RefreshCw,
   PhoneOff,
 } from 'lucide-react';
+
+import { StudioHeader } from './components/studio/StudioHeader';
+import { StudioStage } from './components/studio/StudioStage';
+import { StudioWorkspace } from './components/studio/StudioWorkspace';
+import { StudioTabs } from './components/studio/StudioTabs';
+import { StudioModals } from './components/studio/StudioModals';
+import OnboardingWalkthrough from './components/OnboardingWalkthrough';
+import type { StudioShellProps } from './components/studio/studioTypes';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -373,6 +393,22 @@ const App: FC = () => {
   const evidenceMarkers = useEvidenceMarkers(appState.streamDuration);
   const streamTranscript = useStreamTranscript();
 
+  // journalism workspace (item 24): cases, documents, markers,
+  // transcript, timeline, protected notes, archive + redaction
+  const journalismWorkspace = useJournalismWorkspace();
+
+  // virtual anchors (item 23): avatar sources in the studio. No avatar
+  // provider is configured in this build (Anam needs a server-side
+  // session endpoint), so avatars run on the mock feed and the panel
+  // says so plainly — an unconfigured provider is a notice, not an error.
+  const [activeAvatars, setActiveAvatars] = useState<ActiveAvatar[]>([]);
+  const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('duo');
+  const [avatarScriptText, setAvatarScriptText] = useState('');
+  const [avatarInterviewMode, setAvatarInterviewMode] = useState(false);
+  const [avatarStreams, setAvatarStreams] = useState<AvatarVideoInput[]>([]);
+  const avatarProviderRef = useRef(new MockAvatarProvider());
+  const avatarSessionsRef = useRef(new Map<string, AvatarSession>());
+
   // guest cameras
   const [guestRoomId] = useState(() => generateRoomId());
   const [guestConnections, setGuestConnections] = useState<GuestConnection[]>([]);
@@ -558,6 +594,9 @@ const App: FC = () => {
     combinedStream,
     levels,
     guestLevels = {},
+    avatarLevels = {},
+    setAvatarVolume = () => {},
+    setAvatarMuted = () => {},
     sceneVideoLevel = 0,
     audienceMonitorEnabled = false,
     toggleAudienceMonitor,
@@ -576,6 +615,7 @@ const App: FC = () => {
       stream: g.stream,
       displayName: g.displayName,
     })),
+    avatarStreams,
     micVolume,
     musicVolume,
     videoVolume,
@@ -594,6 +634,120 @@ const App: FC = () => {
   useEffect(() => {
     initAudio();
   }, [initAudio]);
+
+  // ── virtual anchors (item 23) ──────────────────────────────────────────
+  // Selecting a persona connects it (mock feed until a provider is
+  // configured) and cues it as the speaker; selecting an active avatar
+  // just cues it. Avatar feeds ride the compositor and the mixer like
+  // guest cameras.
+  const handleSelectAvatar = useCallback(
+    (persona: AvatarPersona) => {
+      setActiveAvatars((prev) => {
+        if (prev.some((a) => a.persona.id === persona.id)) {
+          return prev.map((a) => ({ ...a, speaking: a.persona.id === persona.id }));
+        }
+        return [
+          ...prev.map((a) => ({ ...a, speaking: false })),
+          { persona, connected: false, speaking: true, audio: defaultAvatarAudio() },
+        ];
+      });
+      if (!avatarSessionsRef.current.has(persona.id)) {
+        void avatarProviderRef.current
+          .connect(persona.id)
+          .then((session) => {
+            avatarSessionsRef.current.set(persona.id, session);
+            setActiveAvatars((prev) =>
+              prev.map((a) =>
+                a.persona.id === persona.id ? { ...a, connected: session.hasMedia } : a,
+              ),
+            );
+            if (session.stream) {
+              setAvatarStreams((prev) => [
+                ...prev.filter((s) => s.id !== persona.id),
+                { id: persona.id, stream: session.stream as MediaStream, displayName: persona.name },
+              ]);
+            }
+          })
+          .catch((error) => console.warn('Avatar connect failed:', error));
+      }
+    },
+    [],
+  );
+
+  const handleRemoveAvatar = useCallback((personaId: string) => {
+    const session = avatarSessionsRef.current.get(personaId);
+    if (session) {
+      avatarProviderRef.current.disconnect(session);
+      avatarSessionsRef.current.delete(personaId);
+    }
+    setAvatarStreams((prev) => prev.filter((s) => s.id !== personaId));
+    setActiveAvatars((prev) => prev.filter((a) => a.persona.id !== personaId));
+  }, []);
+
+  const handleCueAvatar = useCallback((personaId: string) => {
+    setActiveAvatars((prev) =>
+      prev.map((a) => ({ ...a, speaking: a.persona.id === personaId })),
+    );
+  }, []);
+
+  const handleAvatarAudioChange = useCallback(
+    (personaId: string, audio: AvatarAudioConfig) => {
+      setActiveAvatars((prev) =>
+        prev.map((a) => (a.persona.id === personaId ? { ...a, audio } : a)),
+      );
+      setAvatarVolume(personaId, audio.volume);
+      setAvatarMuted(personaId, audio.isMuted);
+    },
+    [setAvatarVolume, setAvatarMuted],
+  );
+
+  const handleSendAvatarScript = useCallback((personaId: string, scriptText: string) => {
+    sendAvatarScript(personaId, scriptText);
+    const session = avatarSessionsRef.current.get(personaId);
+    if (session) {
+      void avatarProviderRef.current
+        .speak(session, scriptText)
+        .catch((error) => console.warn('Avatar speak failed:', error));
+    }
+  }, []);
+
+  // ── AI broadcast producer (item 22) ────────────────────────────────────
+  // Heuristic detectors over live studio state; sensitive on-air actions
+  // always wait in the manual approval queue. No model provider is
+  // configured, so model features report disabled rather than erroring.
+  const aiProducer = useAIProducer({
+    inputs: {
+      isLive: appState.isStreaming,
+      scenes: sceneLibrary.scenes,
+      activeSceneId: activeScene?.id ?? null,
+      audioLevels: levels,
+      chatMessages: liveMessages,
+      rundown: rundown.rundown,
+      rundownSnapshot: rundown.snapshot,
+      captionActive: captionsOn,
+      captionText: caption ?? '',
+      streamElapsedSeconds: appState.streamDuration,
+      coHostFeeds: activeAvatars.map((a) => ({
+        id: a.persona.id,
+        name: a.persona.name,
+        kind: 'avatar' as const,
+        authorized: true,
+        status: a.connected ? ('live' as const) : ('standby' as const),
+        bringIn: () => {
+          handleCueAvatar(a.persona.id);
+          return true;
+        },
+        remove: () => handleRemoveAvatar(a.persona.id),
+      })),
+      activeCoHostFeedIds: activeAvatars.map((a) => a.persona.id),
+    },
+    executors: {
+      'director.switch-scene': (payload) =>
+        typeof payload.sceneId === 'string'
+          ? sceneLibrary.switchScene(payload.sceneId)
+          : false,
+    },
+  });
 
   // ── media fetch ────────────────────────────────────────────────────────────
 
@@ -1908,1266 +2062,221 @@ const App: FC = () => {
     [sceneLibrary],
   );
 
-  const canvasPreview = multiviewEnabled ? (
-    // ── Switcher-style Program / Preview split ──
-    <div className="w-full space-y-2">
-      <ProgramPreview
-        programLayout={layout}
-        programScene={activeScene || null}
-        cameraStream={cameraStream}
-        screenStream={screenStream}
-        activeMediaUrl={activeImageUrl}
-        activeVideoUrl={activeVideoUrl}
-        backgroundUrl={activeBackgroundUrl}
-        videoVolume={videoVolume}
-        branding={branding}
-        showWatermark={userProfile?.subscription?.plan === 'free'}
-        activeScream={activeScream}
-        nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
-        onTake={handleMultiviewTake}
-        programCanvasRef={canvasRef}
-        previewCanvasRef={previewCanvasRef}
-        compact={isMobile}
-        graphics={graphicsState}
-        engineGraphics={engineGraphics}
-        mirrorCamera={isMirrored}
-        chromaKey={chromaKey}
-        caption={captionsOn && captionGraphics.enabled ? caption : null}
-        captionGraphics={captionGraphics}
-      />
-      {/* HTML/CSS Scream Overlay over multiview */}
-      <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
-      {/* Quick controls bar (below multiview) */}
-      <div className="flex flex-wrap items-center justify-center gap-2 max-w-full bg-dark-900/85 backdrop-blur-md px-4 py-2 rounded-3xl border border-gray-700 shadow-xl mx-auto w-fit">
-        <button
-          onClick={toggleCamera}
-          className={`p-2 rounded-full ${cameraStream ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-          title="Toggle Camera (F)"
-        >
-          {cameraStream ? <Video size={18} /> : <VideoOff size={18} />}
-        </button>
-        {cameraStream && (
-          <>
-            <button
-              onClick={flipCamera}
-              className="p-2 rounded-full bg-gray-800 text-gray-400 hover:text-white transition-colors"
-              title="Swap Camera (Front/Back)"
-            >
-              <Layers size={18} />
-            </button>
-            <button
-              onClick={() => setIsMirrored((m) => !m)}
-              className={`p-2 rounded-full transition-colors ${isMirrored ? 'bg-brand-500 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'}`}
-              title="Mirror Camera"
-            >
-              <FlipHorizontal2 size={18} />
-            </button>
-          </>
-        )}
-        <button
-          onClick={toggleScreen}
-          className={`p-2 rounded-full ${screenStream ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-          title="Share Screen"
-        >
-          <Monitor size={18} />
-        </button>
-        <button
-          onClick={() => setIsMicMuted((m) => !m)}
-          className={`p-2 rounded-full ${isMicMuted ? 'bg-red-600/30 text-red-400' : 'bg-gray-800 text-gray-400'}`}
-          title="Mute / Unmute Mic (M)"
-        >
-          {isMicMuted ? <MicOff size={18} /> : <Mic size={18} />}
-        </button>
-        <div className="h-4 w-[1px] bg-gray-700 mx-1" />
-        <button
-          onClick={cycleCanvasResolution}
-          className="px-2 py-1 rounded-lg bg-gray-800 text-gray-400 hover:text-white text-[11px] font-bold tabular-nums min-w-[44px] text-center transition-colors"
-          title={`Canvas output: ${canvasResolution} — click to toggle`}
-        >
-          {canvasResolution}
-        </button>
-        <button
-          onClick={saveClip}
-          className="p-2 rounded-full bg-gray-800 text-gray-400 hover:bg-brand-600 hover:text-white transition-all"
-          title="Save Last 30s Clip (C)"
-        >
-          <Scissors size={18} />
-        </button>
-        {captionsSupported && (
-          <button
-            onClick={toggleCaptions}
-            className={`p-2 rounded-full ${captionsOn ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-            title="Toggle Captions (T)"
-          >
-            <Subtitles size={18} />
-          </button>
-        )}
-        <button
-          onClick={() => (showGuestInvite ? setShowGuestInvite(false) : void openGuestInvite())}
-          className={`p-2 rounded-full ${guestConnections.length > 0 ? 'bg-green-600' : 'bg-gray-800 text-gray-400'}`}
-          title="Invite Guest Camera"
-        >
-          <Users size={18} />
-        </button>
-        <button
-          onClick={() => setShowScreamDemo(true)}
-          className="p-2 rounded-full bg-red-600/20 text-red-500 hover:bg-red-600 hover:text-white transition-all"
-          title="Demo Scream Alert"
-        >
-          <Zap size={18} />
-        </button>
-      </div>
-    </div>
-  ) : (
-    // ── Single canvas (original behavior) ──
-    // On phones the controls sit *below* the canvas instead of floating on it:
-    // wrapped onto three rows they covered most of a 16:9 preview.
-    <div className={`relative w-full ${isMobile ? 'shrink-0 space-y-2' : ''}`}>
-    <div
-      className="relative w-full"
-      style={{ aspectRatio: '16/9', maxHeight: isMobile ? '45vh' : undefined }}
-    >
-      <CanvasCompositor
-        ref={canvasRef}
-        layout={layout}
-        cameraStream={cameraStream}
-        screenStream={screenStream}
-        guestStreams={guestConnections.map((g) => ({
-          id: g.id,
-          stream: g.stream,
-          displayName: g.displayName,
-        }))}
-        activeMediaUrl={activeImageUrl}
-        activeVideoUrl={activeVideoUrl}
-        backgroundUrl={activeBackgroundUrl}
-        videoVolume={videoVolume}
-        branding={branding}
-        showWatermark={userProfile?.subscription?.plan === 'free'}
-        activeScene={activeScene}
-        activeScream={activeScream}
-        nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
-        graphics={graphicsState}
-        engineGraphics={engineGraphics}
-        mirrorCamera={isMirrored}
-        resolution={canvasResolution}
-        frameRate={canvasFrameRate}
-        chromaKey={chromaKey}
-        caption={captionsOn && captionGraphics.enabled ? caption : null}
-        captionGraphics={captionGraphics}
-      />
-
-      {/* HTML/CSS Scream Overlay (replaces canvas-based rendering) */}
-      <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
-
-      {/* Legal citation lower-third overlay */}
-      {activeCitation && (
-        <div className="absolute bottom-20 left-0 right-0 flex justify-center pointer-events-none px-4 animate-fade-in">
-          <div className="bg-gradient-to-r from-blue-900/95 to-indigo-900/95 backdrop-blur-md border border-blue-400/30 text-white px-5 py-3 rounded-xl max-w-lg shadow-2xl">
-            <div className="flex items-center gap-2 mb-1">
-              <Scale size={14} className="text-blue-300" />
-              <span className="text-xs font-bold text-blue-300 uppercase tracking-wide">
-                Know Your Rights
-              </span>
-            </div>
-            <p className="text-sm font-bold leading-snug">{activeCitation.summary}</p>
-            <p className="text-[10px] text-blue-300/80 mt-1 italic">{activeCitation.citation}</p>
-          </div>
-        </div>
-      )}
-
-      {/* Auto-caption overlay */}
-      {captionsOn && caption && (
-        <div className="absolute bottom-12 left-0 right-0 flex justify-center pointer-events-none px-4">
-          <div className="bg-black/75 text-white text-sm font-medium px-4 py-2 rounded-lg text-center max-w-xl leading-snug">
-            {caption}
-          </div>
-        </div>
-      )}
-
-      </div>
-
-      {/* Quick controls bar. Floats over the canvas on desktop, sits under it on
-          phones, and wraps rather than overflowing at either size. */}
-      <div
-        className={`flex flex-wrap items-center justify-center gap-2 bg-dark-900/85 backdrop-blur-md px-4 py-2 rounded-3xl border border-gray-700 ${
-          isMobile
-            ? 'w-full shadow-lg'
-            : 'absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[calc(100%-1.5rem)] shadow-2xl'
-        }`}
-      >
-        <button
-          onClick={toggleCamera}
-          className={`p-2 rounded-full ${cameraStream ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-          title="Toggle Camera (F)"
-        >
-          {cameraStream ? <Video size={18} /> : <VideoOff size={18} />}
-        </button>
-
-        {/* Camera swap (front/back) + mirror toggle — always visible when camera active */}
-        {cameraStream && (
-          <>
-            <button
-              onClick={flipCamera}
-              className="p-2 rounded-full bg-gray-800 text-gray-400 hover:text-white transition-colors"
-              title="Swap Camera (Front/Back)"
-            >
-              <Layers size={18} />
-            </button>
-            <button
-              onClick={() => setIsMirrored((m) => !m)}
-              className={`p-2 rounded-full transition-colors ${isMirrored ? 'bg-brand-500 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'}`}
-              title="Mirror Camera"
-            >
-              <FlipHorizontal2 size={18} />
-            </button>
-          </>
-        )}
-
-        <button
-          onClick={toggleScreen}
-          className={`p-2 rounded-full ${screenStream ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-          title="Share Screen"
-        >
-          <Monitor size={18} />
-        </button>
-
-        <button
-          onClick={() => setIsMicMuted((m) => !m)}
-          className={`p-2 rounded-full ${isMicMuted ? 'bg-red-600/30 text-red-400' : 'bg-gray-800 text-gray-400'}`}
-          title="Mute / Unmute Mic (M)"
-        >
-          {isMicMuted ? <MicOff size={18} /> : <Mic size={18} />}
-        </button>
-
-        <div className="h-4 w-[1px] bg-gray-700 mx-1" />
-
-        <button
-          onClick={cycleCanvasResolution}
-          className="px-2 py-1 rounded-lg bg-gray-800 text-gray-400 hover:text-white text-[11px] font-bold tabular-nums min-w-[44px] text-center transition-colors"
-          title={`Canvas output: ${canvasResolution} — click to toggle`}
-        >
-          {canvasResolution}
-        </button>
-
-        <button
-          onClick={saveClip}
-          className="p-2 rounded-full bg-gray-800 text-gray-400 hover:bg-brand-600 hover:text-white transition-all"
-          title="Save Last 30s Clip (C)"
-        >
-          <Scissors size={18} />
-        </button>
-
-        {captionsSupported && (
-          <button
-            onClick={toggleCaptions}
-            className={`p-2 rounded-full ${captionsOn ? 'bg-brand-500' : 'bg-gray-800 text-gray-400'}`}
-            title="Toggle Captions (T)"
-          >
-            <Subtitles size={18} />
-          </button>
-        )}
-
-        <button
-          onClick={() => (showGuestInvite ? setShowGuestInvite(false) : void openGuestInvite())}
-          className={`p-2 rounded-full ${guestConnections.length > 0 ? 'bg-green-600' : 'bg-gray-800 text-gray-400'}`}
-          title="Invite Guest Camera"
-        >
-          <Users size={18} />
-          {guestConnections.length > 0 && (
-            <span className="absolute -top-1 -right-1 w-4 h-4 bg-green-500 rounded-full text-[9px] font-bold flex items-center justify-center">
-              {guestConnections.length}
-            </span>
-          )}
-        </button>
-
-        <div className="h-4 w-[1px] bg-gray-700 mx-1" />
-
-        <button
-          onClick={() => setShowScreamDemo(true)}
-          className="p-2 rounded-full bg-red-600/20 text-red-500 hover:bg-red-600 hover:text-white transition-all"
-          title="Demo Scream Alert"
-        >
-          <Zap size={18} />
-        </button>
-      </div>
-    </div>
-  );
-
-  // ── guest invite modal ─────────────────────────────────────────────────────
-  // QR pairing + expiring invite, the waiting room, per-guest connection
-  // quality, remote camera controls and "add to scene" (Phase 2, item 9).
-
-  const qualityBadge = (q?: ConnectionQuality) => {
-    if (!q) return <span className="text-[10px] text-gray-500">measuring…</span>;
-    const color =
-      q.level === 'excellent'
-        ? 'text-green-400'
-        : q.level === 'good'
-          ? 'text-teal-400'
-          : q.level === 'fair'
-            ? 'text-yellow-400'
-            : 'text-red-400';
-    return (
-      <span className={`inline-flex items-center gap-1 text-[10px] font-bold ${color}`} title={q.rttMs !== undefined ? `RTT ${Math.round(q.rttMs)}ms${q.lossRatio !== undefined ? ` · loss ${(q.lossRatio * 100).toFixed(1)}%` : ''}${q.bitrateKbps !== undefined ? ` · ${Math.round(q.bitrateKbps)}kbps` : ''}` : undefined}>
-        <Signal size={11} />
-        {q.level} {q.score}
-      </span>
-    );
+  // ── studio shell (Assembly Bible item 25) ──────────────────────────────
+  // The render surface moved to components/studio/*; App keeps state,
+  // effects and handlers and passes them down as one shell object.
+  const shell: StudioShellProps = {
+    activeAudioId,
+    activeBackgroundId,
+    activeBackgroundUrl,
+    activeCitation,
+    activeCitationId,
+    activeFormat,
+    activeImageId,
+    activeImageUrl,
+    activeScene,
+    activeScream,
+    activeTab,
+    activeVideoId,
+    activeVideoUrl,
+    addGuestToScene,
+    aiModeratorAvailable,
+    aiModeratorConfig,
+    aiModeratorSaving,
+    aiModeratorUsage,
+    appState,
+    assets,
+    attachSoundboardStream,
+    audienceMonitorEnabled,
+    branding,
+    broadcastHealth,
+    cameraStream,
+    canvasFrameRate,
+    canvasRef,
+    canvasResolution,
+    caption,
+    captionGraphics,
+    captionsOn,
+    captionsSupported,
+    chromaKey,
+    clipBufferRef,
+    copyGuestInvite,
+    cycleCanvasResolution,
+    destinations,
+    detachSoundboardChannel,
+    director,
+    duckingEnabled,
+    engineGraphics,
+    evidenceMarkers,
+    journalismWorkspace,
+    streamTranscript,
+    navigate,
+    aiProducer,
+    avatarPersonas: STUDIO_PERSONAS,
+    activeAvatars: activeAvatars.map((a) => ({
+      ...a,
+      level: avatarLevels[`avatar:${a.persona.id}`],
+    })),
+    avatarLayout,
+    setAvatarLayout,
+    avatarScriptText,
+    setAvatarScriptText,
+    avatarInterviewMode,
+    setAvatarInterviewMode,
+    handleSelectAvatar,
+    handleRemoveAvatar,
+    handleCueAvatar,
+    handleAvatarAudioChange,
+    handleSendAvatarScript,
+    avatarStreams,
+    interviewGuestName: guestConnections[0]?.displayName ?? null,
+    flipCamera,
+    formatTime,
+    graphicsState,
+    guestConnections,
+    guestInvite,
+    guestInviteError,
+    guestInviteQr,
+    guestLevels,
+    guestMuted,
+    guestQuality,
+    guestRemoteCamOff,
+    guestRemoteMicMuted,
+    guestRoomId,
+    guestServiceRef,
+    guestVolumes,
+    handleActivateCitation,
+    handleBroadcast,
+    handleDirectorCommand,
+    handleMediaDelete,
+    handleMediaUpload,
+    handleMultiviewTake,
+    handleRejoinBroadcast,
+    handleScreamApprove,
+    handleScreamModeChange,
+    handleScreamMuteToggle,
+    handleScreamReject,
+    handleToggleMedia,
+    inviteCopied,
+    isBroadcastStarting,
+    isMicMuted,
+    isMirrored,
+    isMobile,
+    layout,
+    levels,
+    localRecording,
+    logout,
+    mediaError,
+    mediaTab,
+    micVolume,
+    mobileTip,
+    multiviewEnabled,
+    musicMuted,
+    musicSolo,
+    musicVolume,
+    openGuestInvite,
+    previewCanvasRef,
+    previewSourceId,
+    programSourceId,
+    recordingQuality,
+    refreshGuestInvite,
+    replayBufferSeconds,
+    resourceGuard,
+    resumeSessionId,
+    rtmpSenderRef,
+    rundown,
+    saveAIModeratorSettings,
+    saveClip,
+    saveReplayClip,
+    sceneLibrary,
+    sceneVideoLevel,
+    screamDemoAmount,
+    screamDemoName,
+    screamQueue,
+    screenMuted,
+    screenSolo,
+    screenStream,
+    screenVolume,
+    sendGuestControl,
+    sessionToken,
+    setActiveBackgroundId,
+    setActiveBackgroundUrl,
+    setActiveFormat,
+    setActiveTab,
+    setActiveVideoId,
+    setActiveVideoUrl,
+    setAiModeratorConfig,
+    setAppState,
+    setBranding,
+    setCaptionGraphics,
+    setChromaKey,
+    setDestinations,
+    setDuckingEnabled,
+    setEngineGraphics,
+    setGraphicsState,
+    setGuestChannelMuted,
+    setGuestChannelVolume,
+    setGuestMuted,
+    setGuestRemoteCamOff,
+    setGuestRemoteMicMuted,
+    setGuestVolumes,
+    setIsMicMuted,
+    setIsMirrored,
+    setLayout,
+    setMediaError,
+    setMediaTab,
+    setMicVolume,
+    setMobileTip,
+    setMultiviewEnabled,
+    setMusicElement,
+    setMusicMuted,
+    setMusicSolo,
+    setMusicVolume,
+    setPreviewSourceId,
+    setRecordingQuality,
+    setReplayBufferSeconds,
+    setScreamDemoAmount,
+    setScreamDemoName,
+    setScreenMuted,
+    setScreenSolo,
+    setScreenVolume,
+    setShowGuestInvite,
+    setShowMobileDrawer,
+    setShowRecordingStopConfirm,
+    setShowScreamDemo,
+    setShowSettingsMenu,
+    setVideoMuted,
+    setVideoSolo,
+    setVideoVolume,
+    setWaitingGuests,
+    showGuestInvite,
+    showMobileDrawer,
+    showRecordingStopConfirm,
+    showScreamDemo,
+    showSettingsMenu,
+    streamQuality,
+    toggleAudienceMonitor,
+    toggleCamera,
+    toggleCaptions,
+    toggleRecording,
+    toggleScreen,
+    triggerScream,
+    user,
+    userProfile,
+    videoMuted,
+    videoSolo,
+    videoVolume,
+    waitingGuests,
   };
 
-  const inviteExpiresLabel = guestInvite
-    ? `Expires ${new Date(guestInvite.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-    : null;
 
-  const guestInviteModal = showGuestInvite && (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-dark-900 border border-gray-700 rounded-2xl p-6 w-full max-w-md shadow-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-bold text-lg">Invite Guest Camera</h3>
-          <button
-            onClick={() => setShowGuestInvite(false)}
-            className="text-gray-400 hover:text-white"
-          >
-            <X size={20} />
-          </button>
-        </div>
-        <p className="text-sm text-gray-400 mb-4">
-          Scan the code or share the link — the guest joins from any browser,
-          no app needed. The link expires; a new one rotates the QR.
-        </p>
 
-        {/* QR pairing code */}
-        {guestInviteQr ? (
-          <div className="flex flex-col items-center gap-2 mb-4">
-            <div className="bg-white rounded-xl p-3">
-              <img src={guestInviteQr} alt="Scan to join as a guest camera" className="w-40 h-40" />
-            </div>
-            <p className="text-xs text-gray-500 flex items-center gap-1">
-              <QrCode size={12} /> {inviteExpiresLabel}
-              <button
-                onClick={() => void refreshGuestInvite()}
-                className="ml-2 inline-flex items-center gap-1 text-gray-400 hover:text-white"
-                title="Rotate to a fresh invite link"
-              >
-                <RefreshCw size={11} /> New link
-              </button>
-            </p>
-          </div>
-        ) : (
-          <p className="text-sm text-yellow-400 mb-4">
-            {guestInviteError ?? 'Creating your invite…'}
-          </p>
-        )}
-
-        <div className="flex gap-2 mb-4">
-          <input
-            readOnly
-            value={guestInvite?.inviteUrl ?? generateGuestInviteUrl(guestRoomId)}
-            className="flex-1 bg-dark-950 border border-gray-700 rounded-lg px-3 py-2 text-xs font-mono text-gray-300 truncate"
-          />
-          <button
-            onClick={copyGuestInvite}
-            className="p-2 rounded-lg bg-brand-500 hover:bg-brand-600 text-white shrink-0"
-            title="Copy invite link"
-          >
-            {inviteCopied ? <Check size={16} /> : <Copy size={16} />}
-          </button>
-        </div>
-        {guestInviteError && (
-          <p className="text-xs text-yellow-400 mb-4">
-            Expiring invites are unavailable ({guestInviteError}) — the link above is a
-            legacy unexpiring room link. Sign in and retry for a time-boxed invite.
-          </p>
-        )}
-
-        {/* Waiting room — guests join here until the director admits them */}
-        {waitingGuests.length > 0 && (
-          <div className="space-y-2 mb-4">
-            <p className="text-xs text-gray-500 uppercase tracking-wide">Waiting room</p>
-            {waitingGuests.map((g) => (
-              <div key={g.id} className="flex items-center gap-2 text-sm bg-dark-950 border border-yellow-700/50 rounded-lg px-3 py-2">
-                <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse shrink-0" />
-                <span className="text-gray-200 flex-1 truncate">{g.displayName}</span>
-                <button
-                  onClick={() => {
-                    guestServiceRef.current?.admitGuest(g.id);
-                    setWaitingGuests((prev) => prev.filter((w) => w.id !== g.id));
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-green-600 hover:bg-green-500 text-xs font-bold"
-                >
-                  <UserCheck size={13} /> Admit
-                </button>
-                <button
-                  onClick={() => {
-                    guestServiceRef.current?.denyGuest(g.id);
-                    setWaitingGuests((prev) => prev.filter((w) => w.id !== g.id));
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 text-xs font-bold"
-                >
-                  <UserX size={13} /> Deny
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Connected guests — quality, scene, remote controls */}
-        {guestConnections.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs text-gray-500 uppercase tracking-wide">Connected Guests</p>
-            {guestConnections.map((g) => (
-              <div key={g.id} className="bg-dark-950 border border-gray-700 rounded-lg px-3 py-2">
-                <div className="flex items-center gap-2 text-sm">
-                  <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse shrink-0" />
-                  <span className="text-gray-200 flex-1 truncate">{g.displayName}</span>
-                  {qualityBadge(guestQuality[g.id])}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                  <button
-                    onClick={() => addGuestToScene(g)}
-                    className="px-2 py-1 rounded bg-brand-500 hover:bg-brand-600 text-[11px] font-bold"
-                    title="Add this camera to the on-air scene as a source"
-                  >
-                    Add to scene
-                  </button>
-                  <button
-                    onClick={() => sendGuestControl(g.id, 'flip-camera')}
-                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
-                    title="Ask the guest's phone to flip cameras (only if they allow remote control)"
-                  >
-                    <FlipHorizontal2 size={13} />
-                  </button>
-                  <button
-                    onClick={() => {
-                      const next = !(guestRemoteMicMuted[g.id] ?? false);
-                      setGuestRemoteMicMuted((prev) => ({ ...prev, [g.id]: next }));
-                      sendGuestControl(g.id, next ? 'mute-mic' : 'unmute-mic');
-                    }}
-                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
-                    title={guestRemoteMicMuted[g.id] ? 'Ask the guest to unmute their mic' : 'Ask the guest to mute their mic'}
-                  >
-                    {guestRemoteMicMuted[g.id] ? <MicOff size={13} /> : <Mic size={13} />}
-                  </button>
-                  <button
-                    onClick={() => {
-                      const next = !(guestRemoteCamOff[g.id] ?? false);
-                      setGuestRemoteCamOff((prev) => ({ ...prev, [g.id]: next }));
-                      sendGuestControl(g.id, next ? 'mute-camera' : 'unmute-camera');
-                    }}
-                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600"
-                    title={guestRemoteCamOff[g.id] ? 'Ask the guest to turn their camera back on' : 'Ask the guest to turn their camera off'}
-                  >
-                    {guestRemoteCamOff[g.id] ? <VideoOff size={13} /> : <Video size={13} />}
-                  </button>
-                  <button
-                    onClick={() => guestServiceRef.current?.kickGuest(g.id)}
-                    className="p-1.5 rounded bg-red-900/60 hover:bg-red-800 text-red-300"
-                    title="Remove this guest from the stream"
-                  >
-                    <PhoneOff size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  // ── recording stop confirmation ──────────────────────────────────────────
-  const recordingStopModal = showRecordingStopConfirm && (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm">
-      <div className="bg-dark-800 border border-gray-700 rounded-xl p-6 w-full max-w-sm mx-4">
-        <div className="flex items-center gap-3 mb-4">
-          <Disc size={20} className="text-red-500" />
-          <h3 className="text-lg font-bold">Stop Recording?</h3>
-        </div>
-        <div className="text-sm text-gray-400 mb-4 space-y-1">
-          <p>
-            Duration:{' '}
-            <span className="text-white font-mono">
-              {Math.floor(localRecording.duration / 60)
-                .toString()
-                .padStart(2, '0')}
-              :{(localRecording.duration % 60).toString().padStart(2, '0')}
-            </span>
-          </p>
-          <p>
-            File size: <span className="text-white">{localRecording.totalSizeMB} MB</span>
-          </p>
-          <p>
-            Quality: <span className="text-white uppercase">{localRecording.currentQuality}</span>
-          </p>
-          <p className="pt-2 text-yellow-400">The recording will download to your device.</p>
-        </div>
-        <div className="flex gap-2 justify-end">
-          <button
-            onClick={() => setShowRecordingStopConfirm(false)}
-            className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors"
-          >
-            Continue Recording
-          </button>
-          <button
-            onClick={() => {
-              localRecording.stopRecording();
-              setAppState((prev) => ({ ...prev, isRecording: false }));
-              setShowRecordingStopConfirm(false);
-            }}
-            className="px-4 py-2 text-sm bg-red-600 hover:bg-red-500 text-white rounded-lg font-bold transition-colors"
-          >
-            Stop & Download
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-
-  // ── scream demo modal ─────────────────────────────────────────────────────
-
-  const screamDemoModal = showScreamDemo && (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-dark-900 border border-gray-700 rounded-2xl p-6 w-full max-w-sm shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-bold text-lg flex items-center gap-2">
-            <Zap size={18} className="text-red-400" /> Demo Scream Alert
-          </h3>
-          <button
-            onClick={() => setShowScreamDemo(false)}
-            className="text-gray-400 hover:text-white"
-          >
-            <X size={20} />
-          </button>
-        </div>
-        <p className="text-sm text-gray-400 mb-4">
-          Simulate a donation scream to preview the overlay in action.
-        </p>
-        <div className="space-y-3 mb-5">
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Donor Name</label>
-            <input
-              value={screamDemoName}
-              onChange={(e) => setScreamDemoName(e.target.value)}
-              placeholder="e.g. StreamFan99"
-              className="w-full bg-dark-950 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Donation Amount ($)</label>
-            <input
-              type="number"
-              min="1"
-              value={screamDemoAmount}
-              onChange={(e) => setScreamDemoAmount(e.target.value)}
-              className="w-full bg-dark-950 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white"
-            />
-          </div>
-        </div>
-        <button
-          onClick={() => {
-            const name = screamDemoName.trim() || 'Anonymous';
-            const amount = Math.max(1, Number(screamDemoAmount) || 50);
-            const msg =
-              amount >= 50
-                ? 'THIS IS A MAXIMUM SCREAM!!!'
-                : amount >= 20
-                  ? 'LOUD SCREAM!!!'
-                  : 'Scream!';
-            triggerScream(name, amount, msg);
-            setShowScreamDemo(false);
-          }}
-          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-orange-500 hover:from-red-500 hover:to-orange-400 font-semibold text-white transition-all"
-        >
-          Fire Scream 🔥
-        </button>
-      </div>
-    </div>
-  );
-
-  // ── mobile tip toast ───────────────────────────────────────────────────────
-
-  const mobileTipToast = mobileTip && (
-    <div className="fixed bottom-20 left-1/2 -translate-x-1/2 bg-dark-800 border border-gray-700 text-sm text-white px-4 py-2 rounded-full shadow-xl z-40 pointer-events-none">
-      {mobileTip}
-    </div>
-  );
-
-  // ── tab content ────────────────────────────────────────────────────────────
-
-  const studioTabContent = (
-    <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
-      {!isMobile && (
-        <div className="w-64 border-r border-gray-800 p-4 overflow-y-auto space-y-4">
-          <SceneSelector
-            scenes={sceneLibrary.scenes}
-            activeSceneId={activeScene?.id || null}
-            onSceneSelect={(scene) => sceneLibrary.setActiveScene(scene ? scene.id : null)}
-            cameraStream={cameraStream}
-            screenStream={screenStream}
-            onAddScene={() => {
-              const added = sceneLibrary.addScene();
-              sceneLibrary.setActiveScene(added.id);
-            }}
-            onDuplicateScene={(id) => {
-              const copy = sceneLibrary.duplicateScene(id);
-              if (copy) sceneLibrary.setActiveScene(copy.id);
-            }}
-            onRenameScene={sceneLibrary.renameScene}
-            onDeleteScene={sceneLibrary.deleteScene}
-            onMoveScene={sceneLibrary.moveScene}
-            onResetScenes={() => {
-              // resetScenes clears the active scene as part of the reset.
-              sceneLibrary.resetScenes();
-            }}
-          />
-          {/* Graphics panel on desktop sidebar */}
-          <div className="border-t border-gray-700 pt-3">
-            <GraphicsOverlay state={graphicsState} onChange={setGraphicsState} engineState={engineGraphics} onEngineChange={setEngineGraphics} />
-          </div>
-          {/* Evidence Markers */}
-          <div className="border-t border-gray-700 pt-3">
-            <EvidenceMarkerPanel
-              markers={evidenceMarkers.markers}
-              quickLabels={evidenceMarkers.quickMarkerLabels}
-              streamDuration={appState.streamDuration}
-              isStreaming={appState.isStreaming}
-              onAddMarker={evidenceMarkers.addMarker}
-              onRemoveMarker={evidenceMarkers.removeMarker}
-              onClearMarkers={evidenceMarkers.clearMarkers}
-              onExportLog={evidenceMarkers.exportLog}
-            />
-          </div>
-          {/* Legal Citation Overlays */}
-          <div className="border-t border-gray-700 pt-3">
-            <LegalOverlays
-              onActivateCitation={handleActivateCitation}
-              activeCitationId={activeCitationId}
-            />
-          </div>
-          {/* Stream Scheduling */}
-          <div className="border-t border-gray-700 pt-3">
-            <StreamScheduler onGoLive={handleBroadcast} />
-          </div>
-          {/* Broadcast Rundown / Playlist */}
-          <div className="border-t border-gray-700 pt-3">
-            <RundownPanel rundown={rundown} scenes={sceneLibrary.scenes} />
-          </div>
-          <div className="border-t border-gray-700 pt-3">
-            <AIModeratorPanel
-              config={aiModeratorConfig}
-              usage={aiModeratorUsage}
-              available={aiModeratorAvailable}
-              saving={aiModeratorSaving}
-              onChange={setAiModeratorConfig}
-              onSave={saveAIModeratorSettings}
-            />
-          </div>
-          {/* Chat Screamer director queue (item 20): moderation, mute, intensity */}
-          <div className="border-t border-gray-700 pt-3">
-            <ScreamQueuePanel
-              queue={screamQueue.items}
-              activeAlertId={screamQueue.activeAlert?.id ?? null}
-              muted={screamQueue.muted}
-              mode={screamQueue.mode}
-              intensity={screamQueue.intensity}
-              onApprove={handleScreamApprove}
-              onReject={handleScreamReject}
-              onMuteToggle={handleScreamMuteToggle}
-              onModeChange={handleScreamModeChange}
-              onIntensityChange={screamQueue.setIntensity}
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="flex-1 flex flex-col p-4 gap-4 overflow-y-auto">
-        {/* Resource health bar — shows device status on all devices */}
-        <ResourceHealthBar snapshot={resourceGuard} compact={isMobile} />
-
-        {canvasPreview}
-
-        {/* Phase 3, item 14 — professional production tools */}
-        <ProToolsPanel
-          roomId={guestRoomId}
-          sessionToken={sessionToken}
-          cameraStream={cameraStream}
-          screenStream={screenStream}
-          guestStreams={guestConnections.map((g) => ({
-            id: g.id,
-            stream: g.stream,
-            displayName: g.displayName,
-          }))}
-          programCanvasRef={canvasRef}
-          previewCanvasRef={previewCanvasRef}
-          layout={layout}
-          scene={activeScene || null}
-          activeMediaUrl={activeImageUrl}
-          activeVideoUrl={activeVideoUrl}
-          backgroundUrl={activeBackgroundUrl}
-          videoVolume={videoVolume}
-          branding={branding}
-          showWatermark={userProfile?.subscription?.plan === 'free'}
-          activeScream={activeScream}
-          nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
-          graphics={graphicsState}
-          mirrorCamera={isMirrored}
-          caption={caption}
-          captionsOn={captionsOn}
-          captionsSupported={captionsSupported}
-          onToggleCaptions={toggleCaptions}
-          captionGraphics={captionGraphics}
-          onCaptionGraphicsChange={setCaptionGraphics}
-          chromaKey={chromaKey}
-          onChromaKeyChange={setChromaKey}
-          gpuActive={canvasRef.current?.getRendererStats()?.backend === 'webgl'}
-          bufferSeconds={replayBufferSeconds}
-          onBufferSecondsChange={setReplayBufferSeconds}
-          getBufferedSeconds={() => clipBufferRef.current?.getBufferedSeconds() ?? 0}
-          hasReplayData={clipBufferRef.current?.hasData ?? false}
-          onSaveReplayClip={saveReplayClip}
-          activeFormat={activeFormat}
-          onFormatChange={setActiveFormat}
-          programSourceId={programSourceId}
-          previewSourceId={previewSourceId}
-          onSelectSource={setPreviewSourceId}
-          attachSoundboardStream={attachSoundboardStream}
-          detachSoundboardChannel={detachSoundboardChannel}
-          onDirectorCommand={handleDirectorCommand}
-          studioState={{
-            isStreaming: appState.isStreaming,
-            sceneName: activeScene?.name ?? null,
-            layout,
-          }}
-        />
-
-        {/* Video transport bar — seek, play/pause, volume for static video */}
-        {activeVideoUrl && (
-          <VideoTransportBar
-            videoElement={canvasRef.current?.getVideoElement() ?? null}
-            videoName={assets.find((a) => a.id === activeVideoId)?.name}
-            volume={videoVolume}
-            onVolumeChange={setVideoVolume}
-            onStop={() => {
-              setActiveVideoUrl(null);
-              setActiveVideoId(null);
-            }}
-          />
-        )}
-
-        {/* Recording status bar when recording */}
-        {localRecording.isRecording && (
-          <div className="flex items-center gap-3 bg-red-950/40 border border-red-800/50 rounded-lg px-4 py-2">
-            <Circle size={12} className="text-red-500 animate-pulse fill-red-500" />
-            <span className="text-xs text-red-300 font-mono">
-              REC{' '}
-              {Math.floor(localRecording.duration / 60)
-                .toString()
-                .padStart(2, '0')}
-              :{(localRecording.duration % 60).toString().padStart(2, '0')}
-            </span>
-            <span className="text-[10px] text-gray-500">
-              {localRecording.chunkCount} chunks · {localRecording.totalSizeMB} MB ·{' '}
-              {localRecording.currentQuality}
-            </span>
-            {localRecording.isPaused && (
-              <span className="text-[10px] text-yellow-400 font-bold uppercase">
-                PAUSED (low memory)
-              </span>
-            )}
-            {appState.isStreaming && (
-              <button
-                onClick={() => rtmpSenderRef.current?.requestReplayClip(0, 30)}
-                className="ml-auto px-2 py-1 rounded bg-gray-800 text-gray-300 hover:text-white text-[10px] font-bold uppercase"
-                title="Save the last 30 seconds as a clip without interrupting the broadcast"
-              >
-                Clip 30s
-              </button>
-            )}
-            <button
-              onClick={localRecording.togglePause}
-              className="p-1 rounded bg-gray-800 text-gray-400 hover:text-white"
-            >
-              <Pause size={14} />
-            </button>
-          </div>
-        )}
-
-        {isMobile ? (
-          // Mobile: simplified one-thumb field studio
-          <div className="space-y-3 px-1">
-            {/* Primary action buttons — big, finger-friendly */}
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                onClick={toggleCamera}
-                className={`flex flex-col items-center gap-1 py-3 rounded-xl border transition-all active:scale-95 ${cameraStream ? 'bg-brand-500/20 border-brand-500 text-brand-400' : 'bg-dark-900 border-gray-700 text-gray-400'}`}
-              >
-                {cameraStream ? <Video size={22} /> : <VideoOff size={22} />}
-                <span className="text-[10px] font-medium">Camera</span>
-              </button>
-              {cameraStream && (
-                <button
-                  onClick={flipCamera}
-                  className="flex flex-col items-center gap-1 py-3 rounded-xl border border-gray-700 bg-dark-900 text-gray-400 active:scale-95 transition-all"
-                >
-                  <Layers size={22} />
-                  <span className="text-[10px] font-medium">Flip</span>
-                </button>
-              )}
-              <button
-                onClick={() => setIsMicMuted((m) => !m)}
-                className={`flex flex-col items-center gap-1 py-3 rounded-xl border transition-all active:scale-95 ${isMicMuted ? 'bg-red-600/20 border-red-500 text-red-400' : 'bg-dark-900 border-gray-700 text-gray-400'}`}
-              >
-                {isMicMuted ? <MicOff size={22} /> : <Mic size={22} />}
-                <span className="text-[10px] font-medium">{isMicMuted ? 'Unmute' : 'Mute'}</span>
-              </button>
-              <button
-                onClick={saveClip}
-                className="flex flex-col items-center gap-1 py-3 rounded-xl border border-gray-700 bg-dark-900 text-gray-400 hover:border-brand-500 hover:text-brand-400 active:scale-95 transition-all"
-              >
-                <Scissors size={22} />
-                <span className="text-[10px] font-medium">Clip</span>
-              </button>
-              <button
-                onClick={() => evidenceMarkers.addMarker()}
-                className={`flex flex-col items-center gap-1 py-3 rounded-xl border transition-all active:scale-95 ${evidenceMarkers.markers.length > 0 ? 'bg-red-600/20 border-red-500 text-red-400' : 'bg-dark-900 border-gray-700 text-gray-400'}`}
-              >
-                <Bookmark size={22} />
-                <span className="text-[10px] font-medium">
-                  Mark{' '}
-                  {evidenceMarkers.markers.length > 0 ? `(${evidenceMarkers.markers.length})` : ''}
-                </span>
-              </button>
-              {!cameraStream && (
-                <button
-                  onClick={toggleScreen}
-                  className={`flex flex-col items-center gap-1 py-3 rounded-xl border transition-all active:scale-95 ${screenStream ? 'bg-brand-500/20 border-brand-500 text-brand-400' : 'bg-dark-900 border-gray-700 text-gray-400'}`}
-                >
-                  <Monitor size={22} />
-                  <span className="text-[10px] font-medium">Screen</span>
-                </button>
-              )}
-            </div>
-
-            {/* Scenes — the phone layout left this space empty, and the
-                thumbnail switcher is the thing worth putting in it. */}
-            <div className="border-t border-gray-800 pt-3">
-              <SceneSelector
-                scenes={sceneLibrary.scenes}
-                activeSceneId={activeScene?.id || null}
-                onSceneSelect={(scene) => sceneLibrary.setActiveScene(scene ? scene.id : null)}
-                cameraStream={cameraStream}
-                screenStream={screenStream}
-                onAddScene={() => {
-                  const added = sceneLibrary.addScene();
-                  sceneLibrary.setActiveScene(added.id);
-                }}
-                onDuplicateScene={(id) => {
-                  const copy = sceneLibrary.duplicateScene(id);
-                  if (copy) sceneLibrary.setActiveScene(copy.id);
-                }}
-                onRenameScene={sceneLibrary.renameScene}
-                onDeleteScene={sceneLibrary.deleteScene}
-                onMoveScene={sceneLibrary.moveScene}
-                onResetScenes={() => {
-                  // resetScenes clears the active scene as part of the reset.
-                  sceneLibrary.resetScenes();
-                }}
-              />
-            </div>
-
-            {/* Slide-up drawer toggle */}
-            <button
-              onClick={() => setShowMobileDrawer(!showMobileDrawer)}
-              className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-dark-900 border border-gray-700 text-gray-400 text-xs"
-            >
-              {showMobileDrawer ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-              {showMobileDrawer ? 'Hide advanced' : 'More controls'}
-            </button>
-
-            {/* Slide-up drawer — advanced controls */}
-            {showMobileDrawer && (
-              <div className="space-y-4 bg-dark-900 border border-gray-700 rounded-xl p-3 animate-fade-in">
-                <div className="flex items-center gap-2">
-                  <LayoutSelector currentLayout={layout} onSelect={setLayout} />
-                  <button
-                    onClick={() => {
-                      if (!multiviewEnabled && !resourceGuard.safeToEnable('multiview')) {
-                        setMobileTip('⚠️ Not enough memory for multiview. Close other apps.');
-                        return;
-                      }
-                      setMultiviewEnabled((v) => !v);
-                    }}
-                    className={`p-2 rounded-lg border shrink-0 ${
-                      multiviewEnabled
-                        ? 'bg-brand-500 border-brand-400 text-white'
-                        : 'border-gray-700 text-gray-400'
-                    }`}
-                    title="Program/Preview Multiview"
-                  >
-                    <SplitSquareVertical size={18} />
-                  </button>
-                  {captionsSupported && (
-                    <button
-                      onClick={toggleCaptions}
-                      className={`p-2 rounded-lg border shrink-0 ${captionsOn ? 'bg-brand-500 border-brand-400 text-white' : 'border-gray-700 text-gray-400'}`}
-                    >
-                      <Subtitles size={18} />
-                    </button>
-                  )}
-                </div>
-
-                {/* Evidence Markers */}
-                <EvidenceMarkerPanel
-                  markers={evidenceMarkers.markers}
-                  quickLabels={evidenceMarkers.quickMarkerLabels}
-                  streamDuration={appState.streamDuration}
-                  isStreaming={appState.isStreaming}
-                  onAddMarker={evidenceMarkers.addMarker}
-                  onRemoveMarker={evidenceMarkers.removeMarker}
-                  onClearMarkers={evidenceMarkers.clearMarkers}
-                  onExportLog={evidenceMarkers.exportLog}
-                  compact
-                />
-
-                {/* Legal Overlays */}
-                <LegalOverlays
-                  onActivateCitation={handleActivateCitation}
-                  activeCitationId={activeCitationId}
-                  compact
-                />
-
-                {/* Stream Scheduler */}
-                <StreamScheduler onGoLive={handleBroadcast} compact />
-
-                <AIModeratorPanel
-                  config={aiModeratorConfig}
-                  usage={aiModeratorUsage}
-                  available={aiModeratorAvailable}
-                  saving={aiModeratorSaving}
-                  onChange={setAiModeratorConfig}
-                  onSave={saveAIModeratorSettings}
-                />
-
-                {/* Guest Camera */}
-                <button
-                  onClick={() => void openGuestInvite()}
-                  className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border text-xs font-semibold transition-colors ${guestConnections.length > 0 ? 'bg-green-600/20 border-green-500 text-green-400' : 'border-gray-700 text-gray-400'}`}
-                >
-                  <Users size={16} />
-                  {guestConnections.length > 0
-                    ? `${guestConnections.length} Guest(s) Connected`
-                    : 'Invite Guest Camera'}
-                </button>
-
-                {/* Scream Demo */}
-                <button
-                  onClick={() => setShowScreamDemo(true)}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-red-600/10 border border-red-500/30 text-red-400 text-xs font-semibold hover:bg-red-600/20"
-                >
-                  <Zap size={16} />
-                  Demo Scream Alert
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          // Desktop: two-column grid. Collapses to one column before the
-          // columns get narrow enough to clip the layout row or the mixer.
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 min-w-0">
-            <div className="space-y-4 min-w-0">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <LayoutSelector currentLayout={layout} onSelect={setLayout} />
-                <button
-                  onClick={() => setMultiviewEnabled((v) => !v)}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors ${
-                    multiviewEnabled
-                      ? 'bg-brand-500 border-brand-400 text-white'
-                      : 'border-gray-700 text-gray-400 hover:text-white hover:bg-gray-800'
-                  }`}
-                  title="Program/Preview Multiview"
-                >
-                  <SplitSquareVertical size={18} />
-                  <span className="text-xs font-medium">Multiview</span>
-                </button>
-              </div>
-              <BackgroundSelector
-                currentBackgroundId={activeBackgroundId}
-                onSelect={(url, id) => {
-                  setActiveBackgroundUrl(url);
-                  setActiveBackgroundId(id);
-                }}
-              />
-            </div>
-            <AudioMixer
-              micVolume={micVolume}
-              musicVolume={musicVolume}
-              videoVolume={videoVolume}
-              screenVolume={screenVolume}
-              onMicVolumeChange={setMicVolume}
-              onMusicVolumeChange={setMusicVolume}
-              onVideoVolumeChange={setVideoVolume}
-              onScreenVolumeChange={setScreenVolume}
-              micLevel={levels.mic}
-              musicLevel={levels.music}
-              videoLevel={levels.video}
-              screenLevel={levels.screen ?? 0}
-              masterLevel={levels.master ?? 0}
-              sceneVideoLevel={sceneVideoLevel}
-              isMicMuted={isMicMuted}
-              onMicMuteToggle={() => setIsMicMuted(!isMicMuted)}
-              musicMuted={musicMuted}
-              onMusicMuteToggle={() => setMusicMuted(!musicMuted)}
-              videoMuted={videoMuted}
-              onVideoMuteToggle={() => setVideoMuted(!videoMuted)}
-              screenMuted={screenMuted}
-              onScreenMuteToggle={() => setScreenMuted(!screenMuted)}
-              musicSolo={musicSolo}
-              onMusicSoloToggle={() => setMusicSolo(!musicSolo)}
-              videoSolo={videoSolo}
-              onVideoSoloToggle={() => setVideoSolo(!videoSolo)}
-              screenSolo={screenSolo}
-              onScreenSoloToggle={() => setScreenSolo(!screenSolo)}
-              duckingEnabled={duckingEnabled}
-              onDuckingToggle={() => setDuckingEnabled(!duckingEnabled)}
-              guestChannels={guestConnections.map((g) => ({
-                id: g.id,
-                name: g.displayName,
-                level: guestLevels[`guest:${g.id}`] ?? 0,
-                muted: guestMuted[g.id] ?? false,
-                onMuteToggle: () => {
-                  const next = !(guestMuted[g.id] ?? false);
-                  setGuestMuted((prev) => ({ ...prev, [g.id]: next }));
-                  setGuestChannelMuted(g.id, next);
-                },
-                volume: guestVolumes[g.id] ?? 0.8,
-                onVolumeChange: (v) => {
-                  setGuestVolumes((prev) => ({ ...prev, [g.id]: v }));
-                  setGuestChannelVolume(g.id, v);
-                },
-              }))}
-              audienceMonitorEnabled={audienceMonitorEnabled}
-              onAudienceMonitorToggle={toggleAudienceMonitor}
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  );
 
   // ── render ─────────────────────────────────────────────────────────────────
 
   return (
     <div className="flex flex-col h-screen bg-dark-950 text-white overflow-hidden">
-      {/* ── header ── */}
-      <header className="flex items-center justify-between px-4 py-2 bg-dark-900 border-b border-gray-800 shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 bg-brand-500 rounded-lg flex items-center justify-center font-black text-lg italic">
-              S
-            </div>
-            {!isMobile && <h1 className="text-lg font-black tracking-tighter">CHATSCREAM</h1>}
-          </div>
-          {(appState.isStreaming || appState.isRecording) && (
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-2 px-3 py-1 bg-gray-900/80 border border-gray-700 rounded-full font-mono text-xs">
-                <div
-                  className={`w-2 h-2 rounded-full animate-pulse ${appState.isStreaming ? 'bg-red-500' : 'bg-brand-400'}`}
-                />
-                {formatTime(appState.streamDuration)}
-              </div>
-              {appState.isStreaming && !isMobile && (
-                <div className="text-[10px] font-bold text-brand-400 uppercase tracking-tight">
-                  {appState.bitrate} kbps
-                </div>
-              )}
-              {appState.isStreaming && (
-                <div
-                  className="text-[10px] font-bold text-gray-300 uppercase tracking-tight"
-                  title={
-                    streamQuality.lastChange
-                      ? `Last quality change: ${streamQuality.lastChange.reason}`
-                      : 'Quality adjusts automatically from upload, encoder and device signals.'
-                  }
-                >
-                  {streamQuality.profile.label} · {streamQuality.profile.compositorProfile}
-                  {streamQuality.profile.frameRate}
-                  {streamQuality.applyPending ? ' · applying…' : ''}
-                </div>
-              )}
-              {appState.isStreaming && (
-                <div
-                  className={`text-[10px] font-bold uppercase tracking-tight ${
-                    broadcastHealth?.state === 'live'
-                      ? 'text-green-400'
-                      : broadcastHealth?.state === 'degraded'
-                        ? 'text-yellow-400'
-                        : broadcastHealth?.state === 'failed'
-                          ? 'text-red-400'
-                          : 'text-gray-300'
-                  }`}
-                  title={
-                    broadcastHealth?.state === 'reconnecting'
-                      ? 'Connection lost — the relay is showing a standby screen on your destinations while it reconnects.'
-                      : 'Broadcast status reported by the relay, not assumed from the local connection.'
-                  }
-                >
-                  {broadcastHealth?.state === 'live'
-                    ? 'Live'
-                    : broadcastHealth?.state === 'degraded'
-                      ? `Degraded — ${broadcastHealth.live}/${broadcastHealth.total} live`
-                      : broadcastHealth?.state === 'reconnecting'
-                        ? 'Reconnecting — standby live'
-                        : broadcastHealth?.state === 'failed'
-                          ? 'Connection failed'
-                          : 'Connecting…'}
-                </div>
-              )}
-              {appState.isStreaming && destinations.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  {destinations
-                    .filter((d) => d.isEnabled)
-                    .map((d) => (
-                      <div
-                        key={d.id}
-                        className={`flex items-center gap-1 px-2 py-1 rounded-full border text-[9px] font-bold ${
-                          d.status === 'live'
-                            ? 'bg-green-900/40 border-green-500/40 text-green-300'
-                            : d.status === 'connecting'
-                              ? 'bg-yellow-900/40 border-yellow-500/40 text-yellow-300'
-                              : d.status === 'error'
-                                ? 'bg-red-900/40 border-red-500/40 text-red-300'
-                                : 'bg-gray-800 border-gray-700 text-gray-500'
-                        }`}
-                        title={`${d.platform}${d.name ? ` — ${d.name}` : ''}: ${d.status}`}
-                      >
-                        <div
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            d.status === 'live'
-                              ? 'bg-green-400'
-                              : d.status === 'connecting'
-                                ? 'bg-yellow-400 animate-pulse'
-                                : d.status === 'error'
-                                  ? 'bg-red-400'
-                                  : 'bg-gray-600'
-                          }`}
-                        />
-                        {d.platform}
-                      </div>
-                    ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Recording quality selector */}
-          {!appState.isRecording && (
-            <select
-              value={recordingQuality}
-              onChange={(e) => setRecordingQuality(e.target.value as typeof recordingQuality)}
-              className="text-xs bg-dark-800 border border-gray-700 rounded-lg px-1.5 py-1 text-gray-300 focus:outline-none focus:border-brand-500"
-              title="Recording quality"
-            >
-              <option value="auto">Auto</option>
-              <option value="high">4K</option>
-              <option value="medium">HD</option>
-              <option value="low">SD</option>
-            </select>
-          )}
-          {appState.isRecording && localRecording.currentQuality && (
-            <span className="text-[10px] font-bold text-red-400 uppercase">
-              {localRecording.currentQuality}
-            </span>
-          )}
-          <button
-            onClick={toggleRecording}
-            className={`p-2 rounded-full border ${appState.isRecording ? 'bg-gray-800 border-red-500 text-red-500' : 'border-gray-600 text-gray-400'}`}
-            title="Record (R)"
-          >
-            <Disc
-              size={isMobile ? 18 : 20}
-              className={appState.isRecording ? 'animate-pulse' : ''}
-            />
-          </button>
-          {!appState.isStreaming && resumeSessionId && (
-            <button
-              onClick={handleRejoinBroadcast}
-              disabled={isBroadcastStarting}
-              className="px-3 py-2 rounded-lg font-bold text-xs bg-gray-800 hover:bg-gray-700 border border-gray-600 disabled:opacity-50"
-              title="Reconnect to the still-live broadcast session instead of starting a new one"
-            >
-              ↩ Reconnect
-            </button>
-          )}
-          <button
-            onClick={() => director.setEnabled(true)}
-            className="px-3 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm bg-gray-800 hover:bg-gray-700 border border-gray-600 transition-all"
-            title="Director Mode — phone switcher surface (scenes, preview/program, meters, production lock)"
-          >
-            <Clapperboard size={16} />
-            {!isMobile && 'Director'}
-          </button>
-          <button
-            onClick={handleBroadcast}
-            disabled={isBroadcastStarting}
-            className={`px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm transition-all disabled:opacity-50 ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
-            title="Go Live / Stop (Space)"
-          >
-            {appState.isStreaming ? (
-              <Square size={16} fill="currentColor" />
-            ) : (
-              <Play size={16} fill="currentColor" />
-            )}
-            {isBroadcastStarting ? 'STARTING…' : appState.isStreaming ? 'STOP' : 'GO LIVE'}
-          </button>
-          <div className="relative">
-            <button
-              onClick={() => setShowSettingsMenu((v) => !v)}
-              className="w-8 h-8 rounded-full bg-gray-800 flex items-center justify-center text-gray-400 hover:text-white"
-            >
-              <Settings size={16} />
-            </button>
-            {showSettingsMenu && (
-              <div className="absolute right-0 top-10 w-52 bg-dark-800 border border-gray-700 rounded-lg shadow-xl z-50 py-1 animate-fade-in">
-                <div className="px-3 py-2 border-b border-gray-700">
-                  <p className="text-xs text-gray-400">Signed in as</p>
-                  <p className="text-sm text-white truncate">{user?.email || 'User'}</p>
-                </div>
-                <button
-                  onClick={() => {
-                    setActiveTab('destinations');
-                    setShowSettingsMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-sm text-gray-300 hover:bg-gray-700 hover:text-white flex items-center gap-2"
-                >
-                  <Radio size={14} /> Destinations
-                </button>
-                <button
-                  onClick={() => {
-                    setActiveTab('branding');
-                    setShowSettingsMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-sm text-gray-300 hover:bg-gray-700 hover:text-white flex items-center gap-2"
-                >
-                  <Palette size={14} /> Branding
-                </button>
-                <div className="border-t border-gray-700 mt-1 pt-1">
-                  <button
-                    onClick={() => {
-                      setShowSettingsMenu(false);
-                      logout();
-                    }}
-                    className="w-full text-left px-3 py-2 text-sm text-red-400 hover:bg-gray-700 hover:text-red-300 flex items-center gap-2"
-                  >
-                    <LogOut size={14} /> Sign Out
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
+      <StudioHeader {...shell} />
 
       <AuthStatusBanner />
 
@@ -3207,188 +2316,10 @@ const App: FC = () => {
           director={director}
         />
       ) : (
-        <>
-          <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
-        {/* Desktop: left sidebar nav */}
-        {!isMobile && (
-          <nav className="w-16 bg-dark-900 border-r border-gray-800 flex flex-col items-center py-6 gap-6">
-            <button
-              onClick={() => setActiveTab('studio')}
-              className={`p-3 rounded-xl ${activeTab === 'studio' ? 'bg-brand-500' : 'text-gray-500'}`}
-              title="Studio"
-            >
-              <Video size={20} />
-            </button>
-            <button
-              onClick={() => setActiveTab('media')}
-              className={`p-3 rounded-xl ${activeTab === 'media' ? 'bg-brand-500' : 'text-gray-500'}`}
-              title="Media"
-            >
-              <Music size={20} />
-            </button>
-            <button
-              onClick={() => setActiveTab('destinations')}
-              className={`p-3 rounded-xl ${activeTab === 'destinations' ? 'bg-brand-500' : 'text-gray-500'}`}
-              title="Destinations"
-            >
-              <Radio size={20} />
-            </button>
-            <button
-              onClick={() => setActiveTab('branding')}
-              className={`p-3 rounded-xl ${activeTab === 'branding' ? 'bg-brand-500' : 'text-gray-500'}`}
-              title="Branding"
-            >
-              <Palette size={20} />
-            </button>
-            <button
-              onClick={() => setActiveTab('graphics')}
-              className={`p-3 rounded-xl ${activeTab === 'graphics' ? 'bg-brand-500' : 'text-gray-500'}`}
-              title="Graphics & Scoreboards"
-            >
-              <Trophy size={20} />
-            </button>
-          </nav>
-        )}
-
-        {/* Tab content */}
-        <main className="flex-1 flex flex-col bg-dark-950 overflow-hidden">
-          {activeTab === 'studio' && studioTabContent}
-
-          {activeTab === 'media' && (
-            <div className={`flex flex-1 overflow-hidden p-4 gap-4 ${isMobile ? 'flex-col' : ''}`}>
-              <div className={`space-y-3 ${isMobile ? 'w-full' : 'w-80'}`}>
-                {mediaError && (
-                  <div
-                    className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200"
-                    role="alert"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <p>{mediaError}</p>
-                      <button
-                        type="button"
-                        onClick={() => setMediaError(null)}
-                        className="text-red-200 hover:text-white"
-                        aria-label="Dismiss media error"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-                <MediaBin
-                  assets={assets}
-                  activeAssets={{
-                    image: activeImageId,
-                    video: activeVideoId,
-                    audio: activeAudioId,
-                  }}
-                  onUpload={handleMediaUpload}
-                  onDelete={handleMediaDelete}
-                  onToggleAsset={handleToggleMedia}
-                  onTabChange={setMediaTab}
-                />
-              </div>
-              <div className="flex-1 min-w-0">
-                {mediaTab === 'audio' ? (
-                  <MusicPlayer
-                    playlist={assets.filter((a) => a.type === 'audio')}
-                    activeTrackId={activeAudioId}
-                    onTrackSelect={(id) => handleToggleMedia(id!, 'audio')}
-                    volume={musicVolume}
-                    onVolumeChange={setMusicVolume}
-                    onDeleteTrack={handleMediaDelete}
-                    onAudioInit={setMusicElement}
-                  />
-                ) : (
-                  <MediaPreview
-                    kind={mediaTab === 'video' ? 'video' : 'image'}
-                    asset={assets.find(
-                      (a) => a.id === (mediaTab === 'video' ? activeVideoId : activeImageId),
-                    )}
-                    volume={videoVolume}
-                    onVolumeChange={mediaTab === 'video' ? setVideoVolume : undefined}
-                  />
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'destinations' && (
-            <div className="p-4 overflow-y-auto flex-1 pb-24 space-y-4">
-              <CloudBroadcastPanel
-                userId={user?.uid}
-                userPlan={userProfile?.subscription?.plan}
-                destinations={destinations}
-                compact={isMobile}
-              />
-              <DestinationManager
-                destinations={destinations}
-                onAddDestination={(d) => setDestinations([...destinations, d])}
-                onRemoveDestination={(id) =>
-                  setDestinations(destinations.filter((dest) => dest.id !== id))
-                }
-                onToggleDestination={(id) =>
-                  setDestinations(
-                    destinations.map((dest) =>
-                      dest.id === id ? { ...dest, isEnabled: !dest.isEnabled } : dest,
-                    ),
-                  )
-                }
-                isStreaming={appState.isStreaming}
-                userId={user?.uid}
-                userPlan={userProfile?.subscription?.plan}
-                userEmail={user?.email}
-              />
-            </div>
-          )}
-
-          {activeTab === 'branding' && (
-            <div className="p-4 overflow-y-auto max-w-4xl flex-1 pb-24">
-              <BrandingPanel settings={branding} onChange={setBranding} />
-            </div>
-          )}
-
-          {activeTab === 'graphics' && (
-            <div className="p-4 overflow-y-auto max-w-4xl flex-1 pb-24">
-              <h2 className="text-sm font-bold text-gray-300 mb-3">Graphics & Overlays</h2>
-              <GraphicsOverlay
-                state={graphicsState}
-                onChange={setGraphicsState}
-                engineState={engineGraphics}
-                onEngineChange={setEngineGraphics}
-                compact={isMobile}
-              />
-            </div>
-          )}
-        </main>
-      </div>
-
-      {/* Mobile: bottom tab bar */}
-      {isMobile && (
-        <nav className="flex bg-dark-900 border-t border-gray-800 shrink-0">
-          {(
-            [
-              { tab: 'studio', icon: <Video size={20} />, label: 'Studio' },
-              { tab: 'media', icon: <Music size={20} />, label: 'Media' },
-              { tab: 'destinations', icon: <Radio size={20} />, label: 'Dest.' },
-              { tab: 'branding', icon: <Palette size={20} />, label: 'Brand' },
-              { tab: 'graphics', icon: <Trophy size={20} />, label: 'GFX' },
-            ] as const
-          ).map(({ tab, icon, label }) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`flex-1 flex flex-col items-center py-2 gap-1 text-[10px] font-medium ${
-                activeTab === tab ? 'text-brand-400' : 'text-gray-500'
-              }`}
-            >
-              {icon}
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
-        </>
+        <StudioTabs
+          {...shell}
+          studioContent={<StudioWorkspace {...shell} stage={<StudioStage {...shell} />} />}
+          />
       )}
 
       <ChatStream
@@ -3411,10 +2342,8 @@ const App: FC = () => {
         onReplyToMessage={unifiedChat.replyToMessage}
       />
 
-      {guestInviteModal}
-      {recordingStopModal}
-      {screamDemoModal}
-      {mobileTipToast}
+      <StudioModals {...shell} />
+      <OnboardingWalkthrough />
       <PWAInstallPrompt />
       {showPostStream && (
         <PostStreamPanel

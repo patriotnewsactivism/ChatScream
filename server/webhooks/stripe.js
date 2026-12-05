@@ -144,6 +144,16 @@ const getPlanFromPriceId = (priceId) => {
     [process.env.VITE_STRIPE_PRO_PRICE_ID]: 'enterprise',
     [process.env.VITE_STRIPE_ENTERPRISE_PRICE_ID]: 'enterprise',
     [process.env.VITE_STRIPE_BUSINESS_PRICE_ID]: 'business',
+    // Item 21 purchasable tiers (price IDs configured in Stripe; see
+    // shared/planCatalog.js). Until they exist the webhook cannot see
+    // these plans, and checkout refuses them — no placeholder ever
+    // resolves to a plan here.
+    [process.env.STRIPE_PRICE_CREATOR_999]: 'creator',
+    [process.env.VITE_STRIPE_CREATOR_999_PRICE_ID]: 'creator',
+    [process.env.STRIPE_PRICE_PROFESSIONAL]: 'professional',
+    [process.env.VITE_STRIPE_PROFESSIONAL_PRICE_ID]: 'professional',
+    [process.env.STRIPE_PRICE_BROADCAST]: 'broadcast',
+    [process.env.VITE_STRIPE_BROADCAST_PRICE_ID]: 'broadcast',
   };
   return envMap[priceId] || null;
 };

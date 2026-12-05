@@ -61,13 +61,16 @@ export default async function handler(req, res) {
   }
 
   const plan = String(auth.profile?.subscription?.plan || 'free');
+  // Item 25: the account's own retention control (Privacy page) may
+  // shorten retention below the plan default; it never extends it.
+  const userRetentionDays = auth.profile?.retention?.recordingsDays;
   const quotaBytes = quotaBytesForPlan(plan);
   let recordings = cleanRecordings(auth.profile);
 
   // Automatic retention: expired recordings are pruned from the account
   // on read, and their storage keys are reported so a storage cleanup
   // pass can delete the objects themselves.
-  const { kept, removed } = pruneExpiredRecordings(recordings, plan);
+  const { kept, removed } = pruneExpiredRecordings(recordings, plan, new Date(), userRetentionDays);
   if (removed.length > 0) {
     recordings = kept;
     const nextProfile = { ...auth.profile, recordings: kept.slice(-200) };
@@ -82,8 +85,8 @@ export default async function handler(req, res) {
 
   const usedBytes = recordings.reduce((sum, item) => sum + Math.max(0, Number(item.sizeBytes) || 0), 0);
   const storage = {
-    ...storageSummary(recordings, plan),
-    retentionDays: retentionDaysForPlan(plan),
+    ...storageSummary(recordings, plan, userRetentionDays),
+    retentionDays: retentionDaysForPlan(plan, userRetentionDays),
   };
 
   if (req.method === 'GET') {
@@ -164,8 +167,8 @@ export default async function handler(req, res) {
       durationSeconds,
       format: String(body.format || 'mkv').slice(0, 20),
       createdAt: String(body.createdAt || new Date().toISOString()),
-      expiresAt: recordingExpiresAt(String(body.createdAt || new Date().toISOString()), plan),
-      retentionDays: retentionDaysForPlan(plan),
+      expiresAt: recordingExpiresAt(String(body.createdAt || new Date().toISOString()), plan, userRetentionDays),
+      retentionDays: retentionDaysForPlan(plan, userRetentionDays),
       ...(transcriptChunks.length > 0
         ? {
             hasTranscript: true,

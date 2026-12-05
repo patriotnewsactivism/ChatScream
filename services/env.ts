@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const clientEnvSchema = z.object({
   VITE_SENTRY_DSN: z.string().min(1).optional(),
+  // Item 26: release tag for error monitoring, e.g. chatscream@<git sha>.
+  // Set by CI / the staging deploy script; defaults to the app version.
+  VITE_SENTRY_RELEASE: z.string().min(1).optional(),
   VITE_API_BASE_URL: z.string().url().optional(),
   VITE_FUNCTIONS_BASE_URL: z.string().url().optional(),
   // Guest-camera TURN fallback (Phase 2, item 9). The server-issued ICE
@@ -22,6 +25,7 @@ const normalizeEnvValue = (value?: string) => {
 export const loadClientEnv = (env: Record<string, string | undefined>) => {
   const parsed = clientEnvSchema.safeParse({
     VITE_SENTRY_DSN: normalizeEnvValue(env.VITE_SENTRY_DSN),
+    VITE_SENTRY_RELEASE: normalizeEnvValue(env.VITE_SENTRY_RELEASE),
     VITE_API_BASE_URL: normalizeEnvValue(env.VITE_API_BASE_URL),
     VITE_FUNCTIONS_BASE_URL: normalizeEnvValue(env.VITE_FUNCTIONS_BASE_URL),
     VITE_TURN_URLS: normalizeEnvValue(env.VITE_TURN_URLS),

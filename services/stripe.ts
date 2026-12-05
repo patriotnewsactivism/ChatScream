@@ -1,6 +1,19 @@
 // ChatScream Billing Service
 // This handles subscription management and checkout
+//
+// Item 21: plan data lives in exactly one place — shared/planCatalog.js.
+// PRICING_PLANS below is derived from that catalog (purchasable tiers +
+// grandfathered legacy tiers, so getPlanById still resolves existing
+// subscribers). Never hardcode tier names, prices or limits here; edit
+// the catalog. The pricing page renders only the purchasable tiers.
 import { buildApiUrl } from './apiClient';
+import {
+  PLAN_TIERS,
+  clientPriceId,
+  getPlan as getCatalogPlan,
+  getPurchasablePlans as getCatalogPurchasablePlans,
+  type PlanTier as CatalogPlanTier,
+} from '../shared/planCatalog.js';
 
 export interface PricingPlan {
   id: string;
@@ -15,165 +28,78 @@ export interface PricingPlan {
     cloudStreamHours: number; // Browser-independent cloud broadcast hours
     chatScreams: number;
     storage: number; // GB
+    savedScenes: number; // -1 = unlimited
+    remoteCameras: number;
+    teamSeats: number;
+    retentionDays: number;
+    concurrentSessions: number;
   };
   stripePriceId: string;
   popular?: boolean;
   hasWatermark: boolean;
+  purchasable: boolean;
+  legacy: boolean;
+  flags: CatalogPlanTier['flags'];
 }
 
 // Internal IDs preserve backward compatibility with existing subscriptions.
-export type PlanTier = 'free' | 'pro' | 'expert' | 'enterprise' | 'business';
+// Legacy ids (pro / expert / enterprise / business) are grandfathered;
+// new purchasable ids are creator / professional / broadcast.
+export type PlanTier =
+  | 'free'
+  | 'creator'
+  | 'professional'
+  | 'broadcast'
+  | 'pro'
+  | 'expert'
+  | 'enterprise'
+  | 'business';
 
-export const PRICING_PLANS: PricingPlan[] = [
-  {
-    id: 'free',
-    name: 'Free',
-    description: 'Try ChatScream with essential live streaming',
-    price: 0,
-    interval: 'month',
-    features: [
-      '2 streaming destinations',
-      'Unlimited local device streaming',
-      '0 cloud broadcast hours',
-      '720p streaming quality',
-      'Basic overlays',
-      'ChatScream watermark on stream',
-      '1 GB DVR storage',
-    ],
-    limits: {
-      destinations: 2,
-      localStreamHours: -1,
-      cloudStreamHours: 0,
-      chatScreams: 0,
-      storage: 1,
-    },
-    stripePriceId: 'price_free',
-    hasWatermark: true,
+const toPricingPlan = (tier: CatalogPlanTier): PricingPlan => ({
+  id: tier.id,
+  name: tier.name,
+  description: tier.description,
+  price: tier.price,
+  interval: tier.interval,
+  features: [...tier.features],
+  limits: {
+    destinations: tier.limits.destinations,
+    localStreamHours: -1,
+    cloudStreamHours: tier.limits.cloudHours,
+    chatScreams: tier.limits.chatScreams,
+    storage: tier.limits.storageGB,
+    savedScenes: tier.limits.savedScenes,
+    remoteCameras: tier.limits.remoteCameras,
+    teamSeats: tier.limits.teamSeats,
+    retentionDays: tier.limits.retentionDays,
+    concurrentSessions: tier.limits.concurrentSessions,
   },
-  {
-    id: 'pro',
-    name: 'Starter',
-    description: 'Affordable multi-streaming with cloud broadcast access',
-    price: 19,
-    interval: 'month',
-    features: [
-      '3 simultaneous destinations',
-      'Unlimited local device streaming',
-      '2 cloud broadcast hours',
-      '1080p streaming quality',
-      'No watermark',
-      'Basic Chat Screamer alerts',
-      '25 GB DVR storage',
-      'AI Co-Host — 500 decisions / month',
-      'Email support',
-    ],
-    limits: {
-      destinations: 3,
-      localStreamHours: -1,
-      cloudStreamHours: 2,
-      chatScreams: 50,
-      storage: 25,
-    },
-    stripePriceId:
-      import.meta.env.VITE_STRIPE_STARTER_PRICE_ID ||
-      'price_1U4uH8Q38lVRBBaogRLIp28w',
-    hasWatermark: false,
-  },
-  {
-    id: 'expert',
-    name: 'Creator',
-    description: 'Serious creator capacity with more cloud hours and storage',
-    price: 39,
-    interval: 'month',
-    features: [
-      '5 simultaneous destinations',
-      'Unlimited local device streaming',
-      '8 cloud broadcast hours',
-      '1080p/60fps streaming',
-      'No watermark',
-      'Full Chat Screamer tiers',
-      'Custom Scream sounds/visuals',
-      '100 GB DVR storage',
-      'AI Co-Host — 3,000 decisions / month',
-      'Priority support',
-    ],
-    limits: {
-      destinations: 5,
-      localStreamHours: -1,
-      cloudStreamHours: 8,
-      chatScreams: 200,
-      storage: 100,
-    },
-    stripePriceId:
-      import.meta.env.VITE_STRIPE_CREATOR_PRICE_ID ||
-      'price_1U7PZkQ38lVRBBao8s6AHo1O',
-    hasWatermark: false,
-  },
-  {
-    id: 'enterprise',
-    name: 'Pro',
-    description: 'High-capacity professional streaming with API access',
-    price: 79,
-    interval: 'month',
-    features: [
-      '8 simultaneous destinations',
-      'Unlimited local device streaming',
-      '20 cloud broadcast hours',
-      '1080p/60fps streaming',
-      'No watermark',
-      'Maximum Scream customization',
-      'Custom TTS voices',
-      '250 GB DVR storage',
-      'AI Co-Host — 12,000 decisions / month',
-      'API access',
-      'Priority support',
-    ],
-    limits: {
-      destinations: 8,
-      localStreamHours: -1,
-      cloudStreamHours: 20,
-      chatScreams: 999,
-      storage: 250,
-    },
-    stripePriceId:
-      import.meta.env.VITE_STRIPE_PRO_PRICE_ID ||
-      'price_1U7PZpQ38lVRBBao4VjArshi',
-    popular: true,
-    hasWatermark: false,
-  },
-  {
-    id: 'business',
-    name: 'Business',
-    description: 'Cloud-first capacity for teams, agencies, and scheduled channels',
-    price: 149,
-    interval: 'month',
-    features: [
-      '10 simultaneous destinations',
-      'Unlimited local device streaming',
-      '40 cloud broadcast hours',
-      'Browser-independent cloud playback',
-      'No watermark',
-      'Maximum Scream customization',
-      'Custom TTS voices',
-      '500 GB DVR storage',
-      'AI Co-Host — 50,000 decisions / month',
-      'API access',
-      'White-label options',
-      '24/7 priority support',
-    ],
-    limits: {
-      destinations: 10,
-      localStreamHours: -1,
-      cloudStreamHours: 40,
-      chatScreams: 999,
-      storage: 500,
-    },
-    stripePriceId:
-      import.meta.env.VITE_STRIPE_BUSINESS_PRICE_ID ||
-      'price_1U7PZuQ38lVRBBaoUb0prwoJ',
-    hasWatermark: false,
-  },
-];
+  stripePriceId: tier.id === 'free' ? 'price_free' : clientPriceId(tier.id, import.meta.env),
+  popular: tier.popular === true ? true : undefined,
+  hasWatermark: tier.flags.hasWatermark,
+  purchasable: tier.purchasable,
+  legacy: tier.legacy,
+  flags: tier.flags,
+});
+
+export const PRICING_PLANS: PricingPlan[] = PLAN_TIERS.map(toPricingPlan);
+
+/** Purchasable tiers in ascending price order — what the pricing page renders. */
+export const getPurchasablePlans = (): PricingPlan[] =>
+  getCatalogPurchasablePlans().map(toPricingPlan);
+
+/** True when the plan's Stripe price is a placeholder (not configured yet). */
+export const isPlanCheckoutReady = (plan: PricingPlan): boolean =>
+  plan.id === 'free' || !plan.stripePriceId.startsWith('price_placeholder_');
+
+/** Cheapest purchasable tier that includes cloud broadcast, for upgrade copy. */
+export const getCloudBroadcastTier = (): PricingPlan | undefined =>
+  getPurchasablePlans().find(
+    (plan) => plan.flags.cloudBroadcast && plan.limits.cloudStreamHours > 0,
+  );
+
+export { getCatalogPlan as getCatalogTier };
+
 
 // Create Checkout Session
 export const createCheckoutSession = async (
@@ -252,13 +178,14 @@ export const calculateDiscountedPrice = (
   return basePrice * (1 - affiliateDiscount);
 };
 
-// Format price for display
+// Format price for display — cents shown when the price has them
+// ($9.99 must not render as $10).
 export const formatPrice = (price: number): string => {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(price);
 };
 
@@ -364,10 +291,12 @@ export const canUseCloudStreaming = (
 
   const total = plan.limits.cloudStreamHours;
   if (total === 0) {
+    const cloudTier = getCloudBroadcastTier();
     return {
       allowed: false,
-      message:
-        'Cloud broadcasting is not available on the Free plan. Upgrade to Starter for 2 included cloud hours.',
+      message: cloudTier
+        ? `Cloud broadcasting is not available on the ${plan.name} plan. Upgrade to ${cloudTier.name} for ${cloudTier.limits.cloudStreamHours} included cloud hours.`
+        : 'Cloud broadcasting is not available on your plan.',
     };
   }
 

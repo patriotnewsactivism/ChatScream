@@ -13,7 +13,20 @@ import { clientEnv } from './env';
 // Sentry configuration
 const SENTRY_DSN = clientEnv.VITE_SENTRY_DSN || '';
 const ENVIRONMENT = import.meta.env.MODE || 'development';
-const RELEASE = `chatscream@${import.meta.env.VITE_APP_VERSION || '1.1.0'}`;
+// Item 26: release tag — CI / staging deploys set VITE_SENTRY_RELEASE to
+// chatscream@<git sha> so an issue always names the build that shipped it.
+const RELEASE =
+  clientEnv.VITE_SENTRY_RELEASE || `chatscream@${import.meta.env.VITE_APP_VERSION || '1.1.0'}`;
+
+/** True only when a DSN is configured (env-gated: no DSN, no reporting). */
+export function isSentryEnabled(): boolean {
+  return sentry.isEnabled();
+}
+
+/** The release tag attached to every reported event. */
+export function getSentryRelease(): string {
+  return RELEASE;
+}
 
 interface SentryEvent {
   message: string;
@@ -30,7 +43,7 @@ interface SentryEvent {
 }
 
 // Simple Sentry client (no SDK dependency)
-class SentryClient {
+export class SentryClient {
   private dsn: string;
   private projectId: string;
   private publicKey: string;
@@ -55,6 +68,11 @@ class SentryClient {
         console.warn('Invalid Sentry DSN');
       }
     }
+  }
+
+  /** True only when a usable DSN was supplied at construction. */
+  isEnabled(): boolean {
+    return this.enabled;
   }
 
   private async send(event: SentryEvent): Promise<void> {

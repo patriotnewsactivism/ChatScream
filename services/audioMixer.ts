@@ -71,7 +71,7 @@ export const DUCK_DEPTH = 0.2;
 /** Mic high-pass corner: removes rumble / handling noise. */
 export const MIC_HIGHPASS_HZ = 80;
 
-export type MixerChannelKind = 'mic' | 'screen' | 'music' | 'video' | 'scene-video' | 'guest' | 'sfx';
+export type MixerChannelKind = 'mic' | 'screen' | 'music' | 'video' | 'scene-video' | 'guest' | 'avatar' | 'sfx';
 
 /** Channel kinds whose level is ducked while the mic is speaking. */
 const DUCKABLE_KINDS: ReadonlySet<MixerChannelKind> = new Set([

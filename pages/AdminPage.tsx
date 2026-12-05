@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Copy, ShieldCheck, UserPlus, Users } from 'lucide-react';
+import { Activity, Copy, DollarSign, ShieldCheck, UserPlus, Users } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import BackendStatusCard from '../components/BackendStatusCard';
 import AuthStatusBanner from '../components/AuthStatusBanner';
@@ -15,6 +15,13 @@ import {
   getOAuthPublicConfig,
   setOAuthPublicConfig,
 } from '../services/backend';
+import {
+  getCostReport,
+  getDiagnostics,
+  listAdminUsers,
+  type AdminUserRow,
+  type CostReport,
+} from '../services/accountApi';
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
@@ -30,7 +37,7 @@ const parseEmailLines = (value: string) =>
 
 const AdminPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, userProfile } = useAuth();
+  const { user, userProfile, sessionToken } = useAuth();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -52,6 +59,45 @@ const AdminPage: React.FC = () => {
   >([]);
 
   const [myAffiliateCode, setMyAffiliateCode] = useState<string>('');
+  // Item 25: user management, cost report, system health.
+  const [adminUsers, setAdminUsers] = useState<AdminUserRow[]>([]);
+  const [adminUsersTotal, setAdminUsersTotal] = useState(0);
+  const [costReport, setCostReport] = useState<CostReport | null>(null);
+  const [serverInfo, setServerInfo] = useState<{
+    service: string;
+    node: string;
+    uptimeSeconds: number;
+    memoryMb: number;
+  } | null>(null);
+  const [adminSectionsError, setAdminSectionsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!sessionToken || userProfile?.role !== 'admin') return;
+    let cancelled = false;
+    void (async () => {
+      const [usersResult, costsResult, diagnosticsResult] = await Promise.allSettled([
+        listAdminUsers(sessionToken, 50, 0),
+        getCostReport(sessionToken),
+        getDiagnostics(sessionToken),
+      ]);
+      if (cancelled) return;
+      if (usersResult.status === 'fulfilled') {
+        setAdminUsers(usersResult.value.users);
+        setAdminUsersTotal(usersResult.value.total);
+      }
+      if (costsResult.status === 'fulfilled') setCostReport(costsResult.value);
+      if (diagnosticsResult.status === 'fulfilled') setServerInfo(diagnosticsResult.value);
+      const failed = [usersResult, costsResult].find((r) => r.status === 'rejected');
+      if (failed && failed.status === 'rejected') {
+        setAdminSectionsError(
+          failed.reason instanceof Error ? failed.reason.message : 'Could not load admin reports.',
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionToken, userProfile?.role === 'admin']);
   const referralLink = useMemo(() => {
     if (!myAffiliateCode) return '';
     const origin = typeof window === 'undefined' ? '' : window.location.origin;
@@ -532,6 +578,112 @@ const AdminPage: React.FC = () => {
                 Referrals are logged on signup to `referrals` with `referrerId` + `referredUserId`.
               </p>
             </div>
+
+            {adminSectionsError && (
+              <p className="text-sm text-red-400" role="alert">
+                {adminSectionsError}
+              </p>
+            )}
+
+            {/* User management (item 25) */}
+            <section className="p-5 rounded-xl border border-gray-800 bg-dark-800/70" aria-labelledby="admin-users-heading">
+              <h2 id="admin-users-heading" className="font-semibold flex items-center gap-2">
+                <Users size={18} className="text-brand-400" /> Users ({adminUsersTotal})
+              </h2>
+              <div className="overflow-x-auto mt-3">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-gray-400 text-xs uppercase">
+                      <th className="py-1 pr-3 font-medium">Email</th>
+                      <th className="py-1 pr-3 font-medium">Name</th>
+                      <th className="py-1 pr-3 font-medium">Plan</th>
+                      <th className="py-1 pr-3 font-medium">Admin</th>
+                      <th className="py-1 font-medium">Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adminUsers.map((adminUser) => (
+                      <tr key={adminUser.uid} className="border-t border-gray-800">
+                        <td className="py-1.5 pr-3">{adminUser.email}</td>
+                        <td className="py-1.5 pr-3 text-gray-400">{adminUser.displayName}</td>
+                        <td className="py-1.5 pr-3 text-gray-400">{adminUser.plan}</td>
+                        <td className="py-1.5 pr-3 text-gray-400">{adminUser.role === 'admin' ? 'yes' : 'no'}</td>
+                        <td className="py-1.5 text-gray-500">
+                          {adminUser.createdAt
+                            ? new Date(adminUser.createdAt).toLocaleDateString()
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {adminUsersTotal > adminUsers.length && (
+                <p className="text-xs text-gray-500 mt-2">
+                  Showing first {adminUsers.length} of {adminUsersTotal}.
+                </p>
+              )}
+            </section>
+
+            {/* Cost report from item-16 metering (item 25) */}
+            <section className="p-5 rounded-xl border border-gray-800 bg-dark-800/70" aria-labelledby="admin-costs-heading">
+              <h2 id="admin-costs-heading" className="font-semibold flex items-center gap-2">
+                <DollarSign size={18} className="text-brand-400" /> Relay cost report
+              </h2>
+              {costReport ? (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase">Users</p>
+                      <p className="font-bold">{costReport.totals.users}</p>
+                    </div>
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase">Cloud hours</p>
+                      <p className="font-bold">{costReport.totals.cloudHoursUsed.toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase">Relay GB</p>
+                      <p className="font-bold">{(costReport.totals.relayEgressBytes / 1e9).toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase">Estimated cost</p>
+                      <p className="font-bold">${costReport.totals.relayEstimatedCostUsd.toFixed(2)}</p>
+                    </div>
+                  </div>
+                  {costReport.topUsers.length > 0 && (
+                    <ul className="mt-3 space-y-1 text-sm">
+                      {costReport.topUsers.map((top) => (
+                        <li key={top.uid} className="flex gap-2 flex-wrap text-gray-400">
+                          <span className="text-gray-300">{top.email}</span>
+                          <span>{top.plan}</span>
+                          <span>{(top.relayEgressBytes / 1e9).toFixed(2)} GB</span>
+                          <span className="ml-auto">
+                            ${top.relayEstimatedCostUsd.toFixed(2)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <p className="text-sm text-gray-500 mt-2">Loading cost report…</p>
+              )}
+            </section>
+
+            {/* System health (item 25) */}
+            <section className="p-5 rounded-xl border border-gray-800 bg-dark-800/70" aria-labelledby="admin-health-heading">
+              <h2 id="admin-health-heading" className="font-semibold flex items-center gap-2">
+                <Activity size={18} className="text-brand-400" /> System health
+              </h2>
+              {serverInfo ? (
+                <p className="text-sm text-gray-400 mt-2">
+                  {serverInfo.service} · Node {serverInfo.node} · up{' '}
+                  {Math.round(serverInfo.uptimeSeconds / 60)} min · {serverInfo.memoryMb} MB
+                </p>
+              ) : (
+                <p className="text-sm text-gray-500 mt-2">Loading…</p>
+              )}
+            </section>
 
             <BackendStatusCard />
           </>

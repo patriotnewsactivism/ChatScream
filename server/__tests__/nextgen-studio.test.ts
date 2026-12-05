@@ -25,7 +25,10 @@ describe('next-generation studio commercialization boundaries', () => {
       business: 40,
     });
     expect(PLAN_DESTINATION_LIMITS).toMatchObject({
-      free: 2,
+      free: 1,
+      creator: 3,
+      professional: 5,
+      broadcast: 8,
       pro: 3,
       expert: 5,
       enterprise: 8,

@@ -503,6 +503,11 @@ export interface UserProfile {
     emailNotifications: boolean;
     marketingEmails: boolean;
   };
+  // Item 25: MFA status (never the secret), team role, retention prefs.
+  mfa?: { enabled: boolean };
+  teamRole?: string | null;
+  teamOwnerUid?: string | null;
+  retention?: { recordingsDays?: number } | null;
   connectedPlatforms?: {
     youtube?: {
       accessToken: string;
@@ -722,6 +727,14 @@ const normalizeProfile = (value: unknown): UserProfile | null => {
       marketingEmails:
         typeof raw.settings?.marketingEmails === 'boolean' ? raw.settings.marketingEmails : true,
     },
+    // Item 25: MFA status (never the secret), team role, retention prefs.
+    mfa: { enabled: Boolean((raw.mfa as { enabled?: unknown } | undefined)?.enabled) },
+    teamRole: toStringValue(raw.teamRole).trim() || null,
+    teamOwnerUid: toStringValue(raw.teamOwnerUid).trim() || null,
+    retention:
+      raw.retention && typeof raw.retention === 'object'
+        ? (raw.retention as UserProfile['retention'])
+        : null,
     connectedPlatforms:
       raw.connectedPlatforms && typeof raw.connectedPlatforms === 'object'
         ? (raw.connectedPlatforms as UserProfile['connectedPlatforms'])

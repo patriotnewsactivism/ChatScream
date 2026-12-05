@@ -325,6 +325,19 @@ const startStubAuth = () =>
         res.end(JSON.stringify({ user: { uid: 'user-1' } }));
         return;
       }
+      if (req.url?.startsWith('/api/auth/plan')) {
+        if (!authed) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ message: 'unauthorized' }));
+          return;
+        }
+        // Item 21: Free allows one destination; this item-16 test
+        // exercises two-destination shared encode, so the fixture user
+        // is on Professional (5 destinations).
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ plan: 'professional', status: 'active', email: 'creator@example.com' }));
+        return;
+      }
       if (req.url?.startsWith('/api/recordings')) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ storage: { cloudRecordingAllowed: false } }));

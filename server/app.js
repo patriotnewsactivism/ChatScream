@@ -27,6 +27,11 @@ import {
   listChatMessages,
   listMediaAssets,
   listUsers,
+  deleteUser,
+  listSessionsByUid,
+  removeSessionsByUidExcept,
+  addSupportRequest,
+  listSupportRequests,
   loadState,
   flushState,
   putUser,
@@ -81,6 +86,7 @@ import commercialRouter from './commercial/router.js';
 import broadcastRouter from './commercial/broadcastRouter.js';
 import publicCommercialRouter from './commercial/publicRouter.js';
 import aiModeratorRouter from './aiModerator/router.js';
+import { createJournalismRouter } from './journalism/router.js';
 import {
   ingressRouter as internalStudioIngressRouter,
   adminRouter as internalStudioAdminRouter,
@@ -104,6 +110,8 @@ import {
   normalizeFacebookGraphApiVersion,
 } from '../shared/facebookOAuth.js';
 import { preflightDestinations } from './destinationPreflight.js';
+import { PLAN_TIERS } from '../shared/planCatalog.js';
+import { sentryErrorMiddleware } from './services/sentry.js';
 
 const FACEBOOK_GRAPH_API_VERSION = normalizeFacebookGraphApiVersion(
   process.env.FACEBOOK_GRAPH_API_VERSION,
@@ -380,6 +388,11 @@ app.use('/api/public/commercial', publicCommercialRouter);
 app.use('/api/cloud-v2', requireAuth, commercialRouter);
 app.use('/api/broadcast-v1', requireAuth, broadcastRouter);
 app.use('/api/ai-moderator', rateLimiter(60), requireAuth, aiModeratorRouter);
+// Journalism workspace (Assembly Bible Phase 6, item 24): source
+// documents, evidence markers, transcripts, timelines, protected notes,
+// archive integrity and controlled redaction. Local-first storage;
+// Hermes only — no cloud provider paths.
+app.use('/api/journalism', rateLimiter(60), requireAuth, createJournalismRouter());
 app.use('/api/internal-studio/ingress', rateLimiter(60), internalStudioIngressRouter);
 app.use('/api/internal-studio/admin', rateLimiter(60), requireAuth, internalStudioAdminRouter);
 
@@ -439,10 +452,49 @@ app.use(
       if (!router) {
         try {
           const { createBillingRouter } = await import('./billing.js');
-          router = createBillingRouter({ getUserByUid, putUser, requireAuth });
+          router = createBillingRouter({ getUserByUid, putUser, requireAuth, getCloudUsage });
         } catch (err) {
           console.error('Failed to load billing router:', err);
           return res.status(500).json({ message: 'Billing is not available' });
+        }
+      }
+      return router(req, res, next);
+    };
+  })(),
+);
+
+// ── Item 25: account / sessions / MFA / subscription / team / support / ─────
+// ── privacy / admin costs. Mounted at /api with full paths in the router; ──
+// ── non-matching requests fall through to the routes below. ────────────────
+app.use(
+  '/api',
+  (() => {
+    let router = null;
+    return async (req, res, next) => {
+      if (!router) {
+        try {
+          const { createItem25Router } = await import('./item25.js');
+          router = createItem25Router({
+            getUserByUid,
+            getUserByEmail,
+            putUser,
+            listUsers,
+            deleteUser,
+            listSessionsByUid,
+            removeSessionsByUidExcept,
+            removeSession,
+            addSupportRequest,
+            listSupportRequests,
+            getOwnProfile,
+            getPublicProfile,
+            listSchedules,
+            requireAuth,
+            requireAdmin,
+            audit,
+          });
+        } catch (err) {
+          console.error('Failed to load item25 router:', err);
+          return res.status(500).json({ message: 'Account services are not available' });
         }
       }
       return router(req, res, next);
@@ -729,13 +781,11 @@ app.delete(
   }),
 );
 
-const PLAN_HOURS = {
-  free: 0,
-  pro: 2,
-  expert: 8,
-  enterprise: 20,
-  business: 40,
-};
+// Item 21: cloud-hour allowance per plan, derived from the shared plan
+// catalog (shared/planCatalog.js) — no second copy of the numbers.
+const PLAN_HOURS = Object.freeze(
+  Object.fromEntries(PLAN_TIERS.map((tier) => [tier.id, tier.limits.cloudHours])),
+);
 
 const AWS_COST_MODEL = Object.freeze({
   region: 'us-east-1',
@@ -3851,6 +3901,9 @@ if (fs.existsSync(distDir)) {
 // Without this, Express's default handler answers thrown errors — including
 // every createHttpError from the destination lifecycle — with an HTML error
 // page, and clients that read `error.message` from JSON get nothing useful.
+// Item 26: the Sentry error middleware runs first so the error is captured
+// (when SENTRY_DSN is set) and then still answered as JSON here.
+app.use(sentryErrorMiddleware);
 app.use((err, _req, res, _next) => {
   const status = getHttpErrorStatus(err, 500);
   console.error(`[api] ${status} ${err?.message || err}`);

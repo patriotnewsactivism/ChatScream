@@ -36,6 +36,10 @@ export interface GuestAudioInput {
   displayName?: string;
 }
 
+/** One connected virtual anchor's audio (Phase 6, item 23). Same shape
+ * as a guest: each avatar is its own mixer channel (`avatar:<id>`). */
+export type AvatarAudioInput = GuestAudioInput;
+
 interface AudioPipelineProps {
   micStream: MediaStream | null;
   screenStream?: MediaStream | null;
@@ -45,6 +49,8 @@ interface AudioPipelineProps {
   sceneVideoElements?: HTMLVideoElement[];
   /** Connected remote guests (GuestHostService). */
   guestStreams?: GuestAudioInput[];
+  /** Connected virtual anchors (avatar provider sessions). */
+  avatarStreams?: AvatarAudioInput[];
   micVolume: number;
   musicVolume: number;
   videoVolume: number;
@@ -99,6 +105,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     videoElement,
     sceneVideoElements,
     guestStreams,
+    avatarStreams,
     micVolume,
     musicVolume,
     videoVolume,
@@ -127,6 +134,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     master: 0,
   });
   const [guestLevels, setGuestLevels] = useState<Record<string, number>>({});
+  const [avatarLevels, setAvatarLevels] = useState<Record<string, number>>({});
   const [sceneVideoLevel, setSceneVideoLevel] = useState(0);
   const [channels, setChannels] = useState<MixerChannelState[]>([]);
   const [combinedStreamState, setCombinedStreamState] = useState<MediaStream | null>(null);
@@ -245,6 +253,20 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
       if (ch.kind === 'guest' && !wantedGuestIds.has(ch.id)) engine.detach(ch.id);
     }
 
+    // Virtual anchors (Phase 6, item 23): same rule as guests — one
+    // channel per avatar (`avatar:<personaId>`) so each anchor can be
+    // metered, faded and muted independently. An avatar that disconnects
+    // is detached; its scene source then draws nothing that frame.
+    const wantedAvatarIds = new Set<string>();
+    for (const a of avatarStreams ?? []) {
+      const id = `avatar:${a.id}`;
+      wantedAvatarIds.add(id);
+      engine.attachStream(id, a.stream, 'avatar', { name: a.displayName ?? 'Avatar' });
+    }
+    for (const ch of engine.listChannels()) {
+      if (ch.kind === 'avatar' && !wantedAvatarIds.has(ch.id)) engine.detach(ch.id);
+    }
+
     setChannels(engine.listChannels());
   }, [
     resolveMicStream,
@@ -253,6 +275,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     videoElement,
     sceneVideoElements,
     guestStreams,
+    avatarStreams,
     combinedStreamState,
   ]);
 
@@ -312,10 +335,13 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
       };
       setLevels((prev) => (sameLevels(prev, rounded) ? prev : rounded));
       const nextGuests: Record<string, number> = {};
+      const nextAvatars: Record<string, number> = {};
       for (const [channelId, level] of Object.entries(next.channels)) {
         if (channelId.startsWith('guest:')) nextGuests[channelId] = round2(level);
+        if (channelId.startsWith('avatar:')) nextAvatars[channelId] = round2(level);
       }
       setGuestLevels((prev) => (sameGuestLevels(prev, nextGuests) ? prev : nextGuests));
+      setAvatarLevels((prev) => (sameGuestLevels(prev, nextAvatars) ? prev : nextAvatars));
       const nextScene = round2(
         Object.entries(next.channels)
           .filter(([channelId]) => channelId.startsWith('scene-video:'))
@@ -444,11 +470,30 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     getEngine().setSolo(`guest:${guestId}`, solo);
   }, [getEngine]);
 
+  // ── per-avatar audio controls (Phase 6, item 23) ───────────────────────
+  // Avatars are ordinary mixer channels (`avatar:<personaId>`) — fader,
+  // mute and solo go through the same engine calls as guests, so the
+  // studio's AudioMixer drives them and the program mix hears the change.
+  // Calls before the avatar attaches are harmless: the engine keeps the
+  // config and applies it on attach (see AudioMixerEngine).
+  const setAvatarVolume = useCallback((personaId: string, volume: number) => {
+    getEngine().setVolume(`avatar:${personaId}`, volume);
+  }, [getEngine]);
+
+  const setAvatarMuted = useCallback((personaId: string, muted: boolean) => {
+    getEngine().setMuted(`avatar:${personaId}`, muted);
+  }, [getEngine]);
+
+  const setAvatarSolo = useCallback((personaId: string, solo: boolean) => {
+    getEngine().setSolo(`avatar:${personaId}`, solo);
+  }, [getEngine]);
+
   return {
     initAudio,
     combinedStream: combinedStreamState,
     levels,
     guestLevels,
+    avatarLevels,
     sceneVideoLevel,
     channels,
     audienceMonitorEnabled,
@@ -456,6 +501,9 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     setGuestVolume,
     setGuestMuted,
     setGuestSolo,
+    setAvatarVolume,
+    setAvatarMuted,
+    setAvatarSolo,
     /**
      * Attach an external stream (e.g. the soundboard, Phase 3 item 14)
      * as a mixer channel so it rides the master chain. Returns false

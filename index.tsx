@@ -16,10 +16,18 @@ import { registerServiceWorker, requestPersistentStorage, subscribeBroadcastLive
 import RecordingLibraryShortcut from './components/RecordingLibraryShortcut';
 import { initNativeBridge } from './services/nativeBridge';
 
+const PricingPage = lazy(() => import('./pages/PricingPage'));
 const Studio = lazy(() => import('./App'));
 const CreatorDashboard = lazy(() => import('./pages/CreatorDashboard'));
 const RecordingsPage = lazy(() => import('./pages/RecordingsPage'));
+const JournalismPage = lazy(() => import('./pages/JournalismPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
+const AccountPage = lazy(() => import('./pages/AccountPage'));
+const SubscriptionPage = lazy(() => import('./pages/SubscriptionPage'));
+const TeamPage = lazy(() => import('./pages/TeamPage'));
+const SupportPage = lazy(() => import('./pages/SupportPage'));
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage'));
+const DocsPage = lazy(() => import('./pages/DocsPage'));
 const OAuthCallback = lazy(() => import('./pages/OAuthCallback'));
 const GuestPage = lazy(() => import('./pages/GuestPage'));
 const DirectorRemotePage = lazy(() => import('./pages/DirectorRemote'));
@@ -87,6 +95,7 @@ const AppRouter: React.FC = () => {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/pricing" element={<PricingPage />} />
           <Route path="/login" element={<AuthPage />} />
           <Route path="/signup" element={<AuthPage />} />
           <Route path="/reset-password" element={<AuthPage />} />
@@ -116,6 +125,14 @@ const AppRouter: React.FC = () => {
             }
           />
           <Route
+            path="/journalism"
+            element={
+              <ProtectedRoute>
+                <JournalismPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/studio"
             element={
               <ProtectedRoute>
@@ -131,6 +148,47 @@ const AppRouter: React.FC = () => {
               </ProtectedRoute>
             }
           />
+          <Route
+            path="/account"
+            element={
+              <ProtectedRoute>
+                <AccountPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/subscription"
+            element={
+              <ProtectedRoute>
+                <SubscriptionPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/team"
+            element={
+              <ProtectedRoute>
+                <TeamPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/support"
+            element={
+              <ProtectedRoute>
+                <SupportPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/privacy"
+            element={
+              <ProtectedRoute>
+                <PrivacyPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/docs" element={<DocsPage />} />
 
           <Route path="/guest/:roomId" element={<GuestPage />} />
           <Route path="/director" element={<DirectorRemotePage />} />
