@@ -111,6 +111,7 @@ import {
 } from '../shared/facebookOAuth.js';
 import { preflightDestinations } from './destinationPreflight.js';
 import { PLAN_TIERS } from '../shared/planCatalog.js';
+import { sanitizeOnboardingRecord } from '../shared/onboarding.js';
 import { sentryErrorMiddleware } from './services/sentry.js';
 
 const FACEBOOK_GRAPH_API_VERSION = normalizeFacebookGraphApiVersion(
@@ -1933,7 +1934,7 @@ const deepMerge = (target, patch) => {
   return next;
 };
 
-const NON_ADMIN_EDITABLE_PROFILE_FIELDS = new Set(['displayName', 'photoURL', 'settings']);
+const NON_ADMIN_EDITABLE_PROFILE_FIELDS = new Set(['displayName', 'photoURL', 'settings', 'onboarding']);
 const NON_ADMIN_BLOCKED_PROFILE_FIELDS = new Set([
   'role',
   'subscription',
@@ -1970,6 +1971,17 @@ const validateUserProfileWrite = (isAdminCaller, payload = {}) => {
   }
 
   return { ok: true };
+};
+
+// Guided onboarding answers are user-editable but never trusted raw:
+// shared/onboarding.js drops unknown values and rebuilds the setup.
+const sanitizeProfileWrite = (body = {}) => {
+  if (!body || typeof body !== 'object' || !('onboarding' in body)) return body;
+  const onboarding = sanitizeOnboardingRecord(body.onboarding);
+  const next = { ...body };
+  if (onboarding) next.onboarding = onboarding;
+  else delete next.onboarding;
+  return next;
 };
 
 const ensureAffiliateForProfile = (profile) => {
@@ -2735,7 +2747,7 @@ app.patch(
       res.status(404).json({ message: 'User not found.' });
       return;
     }
-    const profile = deepMerge(record.profile, req.body || {});
+    const profile = deepMerge(record.profile, sanitizeProfileWrite(req.body || {}));
     await putUser({ ...record, profile });
     res.json({ profile: getOwnProfile({ ...record, profile }) });
   }),
@@ -2781,7 +2793,7 @@ app.put(
       res.status(404).json({ message: 'User not found.' });
       return;
     }
-    const profile = deepMerge(record.profile, req.body || {});
+    const profile = deepMerge(record.profile, sanitizeProfileWrite(req.body || {}));
     await putUser({ ...record, profile });
     res.json({ profile: getOwnProfile({ ...record, profile }) });
   }),

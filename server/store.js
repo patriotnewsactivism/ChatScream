@@ -702,6 +702,7 @@ export const getOwnProfile = (record) => ({
   teamRole: record.profile?.teamRole || null,
   teamOwnerUid: record.profile?.teamOwnerUid || null,
   retention: record.profile?.retention || null,
+  onboarding: record.profile?.onboarding || null,
   connectedPlatforms: getConnectedPlatformsSummary(record.profile?.connectedPlatforms),
 });
 

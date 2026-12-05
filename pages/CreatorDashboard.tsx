@@ -41,6 +41,7 @@ import {
 import BackendStatusCard from '../components/BackendStatusCard';
 import { useSceneProjects } from '../hooks/useSceneProjects';
 import { resetOnboarding } from '../components/OnboardingWalkthrough';
+import { loadLocalOnboarding } from '../services/onboarding';
 import LocaleSwitcher from '../components/LocaleSwitcher';
 import AuthStatusBanner from '../components/AuthStatusBanner';
 import {
@@ -384,9 +385,27 @@ const CreatorDashboard: React.FC = () => {
           </div>
         </section>
 
+        {(userProfile?.onboarding?.status !== 'completed' &&
+          loadLocalOnboarding()?.status !== 'completed') && (
+          <section className="p-4 rounded-xl border border-brand-500/40 bg-brand-500/10 flex flex-wrap items-center gap-3">
+            <Sparkles size={18} className="text-brand-400" />
+            <p className="text-sm text-gray-200 flex-1 min-w-[220px]">
+              Answer a few questions and ChatScream sets up your scenes, destinations,
+              and defaults for the kind of show you run.
+            </p>
+            <button
+              onClick={() => navigate('/onboarding')}
+              className="px-4 py-2 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-sm font-bold"
+            >
+              Start guided setup
+            </button>
+          </section>
+        )}
+
         {/* Account & help nav (item 25) */}
         <nav aria-label="Account and help" className="flex gap-2 flex-wrap items-center">
           {[
+            ['/onboarding', 'Guided setup'],
             ['/account', 'Account'],
             ['/subscription', 'Subscription'],
             ['/team', 'Team'],

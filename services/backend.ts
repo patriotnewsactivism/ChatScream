@@ -1,4 +1,5 @@
 import { ApiRequestError, apiRequest } from './apiClient';
+import { sanitizeOnboardingRecord } from '../shared/onboarding.js';
 
 const PENDING_AUTH_REFERRAL_KEY = 'pending_auth_referral';
 const SESSION_STORAGE_KEY = 'chatscream.auth.session';
@@ -508,6 +509,7 @@ export interface UserProfile {
   teamRole?: string | null;
   teamOwnerUid?: string | null;
   retention?: { recordingsDays?: number } | null;
+  onboarding?: ReturnType<typeof sanitizeOnboardingRecord>;
   connectedPlatforms?: {
     youtube?: {
       accessToken: string;
@@ -739,6 +741,7 @@ const normalizeProfile = (value: unknown): UserProfile | null => {
       raw.connectedPlatforms && typeof raw.connectedPlatforms === 'object'
         ? (raw.connectedPlatforms as UserProfile['connectedPlatforms'])
         : undefined,
+    onboarding: sanitizeOnboardingRecord(raw.onboarding),
   };
 };
 

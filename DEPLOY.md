@@ -244,7 +244,7 @@ endpoint all read it; tier copy is not duplicated anywhere.
 
 Purchasable tiers (PROPOSED launch prices — not a validated
 profitability forecast): Free $0, Creator $9.99, Professional $19.99,
-Broadcast $39.99. Cloud hours and storage are finite on every tier;
+Broadcast $59.99. Cloud hours and storage are finite on every tier;
 nothing promises unlimited cloud resources. Allowances reuse the only
 cost-grounded numbers in the repo (the PRICING_MIGRATION_NOTES.md
 ladder: 3/5/8 destinations, 2/8/20 cloud hours, 25/100/250 GB storage).

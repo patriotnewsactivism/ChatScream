@@ -19,6 +19,7 @@ import { initNativeBridge } from './services/nativeBridge';
 const PricingPage = lazy(() => import('./pages/PricingPage'));
 const Studio = lazy(() => import('./App'));
 const CreatorDashboard = lazy(() => import('./pages/CreatorDashboard'));
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
 const RecordingsPage = lazy(() => import('./pages/RecordingsPage'));
 const JournalismPage = lazy(() => import('./pages/JournalismPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
@@ -113,6 +114,14 @@ const AppRouter: React.FC = () => {
             element={
               <ProtectedRoute>
                 <CreatorDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/onboarding"
+            element={
+              <ProtectedRoute>
+                <OnboardingPage />
               </ProtectedRoute>
             }
           />
