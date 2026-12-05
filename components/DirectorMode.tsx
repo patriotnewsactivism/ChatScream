@@ -33,6 +33,7 @@ import { Blend, Clapperboard, Lock, Maximize, Minimize, Unlock, X, Zap } from 'l
 import { BrandingSettings, LayoutMode, Scene } from '../types';
 import { ScreamAlert } from '../services/chatScreamer';
 import type { GraphicsState } from './GraphicsOverlay';
+import type { GraphicsEngineState } from '../services/graphics/types';
 import type { AudioLevels } from '../hooks/useAudioPipeline';
 import {
   DIRECTOR_UNLOCK_HOLD_MS,
@@ -67,6 +68,8 @@ export interface DirectorModeProps {
   activeScream: ScreamAlert | null;
   nowPlaying?: string | null;
   graphics?: GraphicsState | null;
+  /** Editable graphics engine state (Phase 3, item 12). */
+  engineGraphics?: GraphicsEngineState | null;
   mirrorCamera?: boolean;
   /**
    * The studio's one persistent program canvas ref. This MUST be App's
@@ -75,6 +78,14 @@ export interface DirectorModeProps {
    * would leave the broadcast with no stream.
    */
   programCanvasRef: React.RefObject<CanvasRef | null>;
+  /** External ref for the preview canvas (Phase 3, item 14 multiview). */
+  previewCanvasRef?: React.RefObject<CanvasRef | null>;
+  /** Green-screen key for the live camera (Phase 3, item 14). */
+  chromaKey?: import('../services/compositor/chromaKey').ChromaKeySettings | null;
+  /** Live caption text burned into both feeds (Phase 3, item 14). */
+  caption?: string | null;
+  /** Graphics settings for the live caption. */
+  captionGraphics?: import('../services/captionGraphics').CaptionGraphicsSettings | null;
   onTake: (layout: LayoutMode, scene: Scene | null) => void;
   levels: AudioLevels;
   isMicMuted: boolean;
@@ -112,8 +123,13 @@ const DirectorMode: React.FC<DirectorModeProps> = ({
   activeScream,
   nowPlaying,
   graphics,
+  engineGraphics,
   mirrorCamera = false,
   programCanvasRef,
+  previewCanvasRef,
+  chromaKey = null,
+  caption = null,
+  captionGraphics = null,
   onTake,
   levels,
   isMicMuted,
@@ -360,9 +376,14 @@ const DirectorMode: React.FC<DirectorModeProps> = ({
             nowPlaying={nowPlaying}
             onTake={onTake}
             programCanvasRef={programCanvasRef}
+            previewCanvasRef={previewCanvasRef}
             compact={!director.isLandscape}
             graphics={graphics}
+            engineGraphics={engineGraphics}
             mirrorCamera={mirrorCamera}
+            chromaKey={chromaKey}
+            caption={caption}
+            captionGraphics={captionGraphics}
             controlledPreviewScene={previewScene}
             controlledTransition={director.transition}
             onTransitionChange={director.setTransition}

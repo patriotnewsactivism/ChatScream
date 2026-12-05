@@ -6,10 +6,16 @@ import { vi } from 'vitest';
 
 export class FakeAudioParam {
   value = 1;
+  setValueAtTime = vi.fn((v: number) => {
+    this.value = v;
+  });
   setTargetAtTime = vi.fn((v: number) => {
     this.value = v;
   });
   linearRampToValueAtTime = vi.fn((v: number) => {
+    this.value = v;
+  });
+  exponentialRampToValueAtTime = vi.fn((v: number) => {
     this.value = v;
   });
   cancelScheduledValues = vi.fn();
@@ -53,6 +59,32 @@ export class FakeBiquadFilterNode extends FakeAudioNode {
   frequency = new FakeAudioParam();
 }
 
+export class FakeOscillatorNode extends FakeAudioNode {
+  type: OscillatorType = 'sine';
+  frequency = new FakeAudioParam();
+  start = vi.fn();
+  stop = vi.fn();
+}
+
+export class FakeAudioBufferSourceNode extends FakeAudioNode {
+  buffer: AudioBuffer | null = null;
+  start = vi.fn();
+  stop = vi.fn();
+}
+
+export class FakeAudioBuffer {
+  length: number;
+  sampleRate: number;
+  numberOfChannels = 1;
+  private channel = new Float32Array(0);
+  constructor(length: number, sampleRate: number) {
+    this.length = length;
+    this.sampleRate = sampleRate;
+    this.channel = new Float32Array(length);
+  }
+  getChannelData = () => this.channel;
+}
+
 export const fakeMixTrack = { id: 'mix-audio', kind: 'audio' };
 
 export class FakeMediaStreamDestination extends FakeAudioNode {
@@ -94,6 +126,11 @@ export class FakeAudioContext {
   createMediaElementSource = vi.fn((_el: HTMLMediaElement) =>
     this.track('elementSource', new FakeAudioNode()),
   );
+  createOscillator = () => this.track('oscillator', new FakeOscillatorNode());
+  createBufferSource = () =>
+    this.track('bufferSource', new FakeAudioBufferSourceNode());
+  createBuffer = (channels: number, length: number, sampleRate: number) =>
+    new FakeAudioBuffer(length, sampleRate) as unknown as AudioBuffer;
 }
 
 export const nodesOf = (ctx: FakeAudioContext, kind: string) =>

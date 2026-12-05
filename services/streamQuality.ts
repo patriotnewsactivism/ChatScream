@@ -102,6 +102,8 @@ export function qualityProfileForResolution(
       return 'mobile';
     case '1080p':
       return 'professional';
+    case 'portrait1080':
+      return 'professional';
   }
 }
 

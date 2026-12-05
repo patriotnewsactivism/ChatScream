@@ -1,0 +1,290 @@
+/**
+ * Remote director — authenticated production control from a second device
+ * (ChatScream Assembly Bible Phase 3, item 14: professional production
+ * tools).
+ *
+ * Flow:
+ * 1. The studio host issues a director token (POST /api/director/token,
+ *    authenticated as the streamer; see server/directorAuth.js). The token
+ *    is single-room, random, and expires after 12 hours.
+ * 2. A remote device opens /ws/director/:roomId?token=<token>. The server
+ *    verifies the token and relays messages inside the room; it never
+ *    interprets them.
+ * 3. The studio host validates every incoming command with
+ *    `isDirectorCommand` and dispatches only known commands. Unknown or
+ *    malformed payloads are dropped and logged, never executed.
+ *
+ * The transport (WebSocket) is injectable so the session is unit-tested
+ * without a server.
+ */
+
+import type { TeleprompterCommand } from './teleprompter';
+import { isTeleprompterCommand } from './teleprompter';
+import { buildWsUrl } from './apiClient';
+
+export const DIRECTOR_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
+export type DirectorCommand =
+  | { type: 'take' }
+  | { type: 'cut' }
+  | { type: 'select-scene'; sceneId: string }
+  | { type: 'set-layout'; layout: string }
+  | { type: 'toggle-mic' }
+  | { type: 'toggle-captions' }
+  | { type: 'save-clip'; seconds?: number }
+  | { type: 'teleprompter'; command: TeleprompterCommand }
+  | { type: 'tally'; sourceId: string; state: 'program' | 'preview' | 'off' }
+  | { type: 'ping' };
+
+export type DirectorMessage =
+  | { type: 'director:auth'; token: string }
+  | { type: 'director:command'; command: DirectorCommand }
+  | { type: 'director:state'; state: Record<string, unknown> }
+  | { type: 'director:hello'; role: 'host' | 'remote' };
+
+export function isDirectorCommand(value: unknown): value is DirectorCommand {
+  if (!value || typeof value !== 'object') return false;
+  const cmd = value as {
+    type?: unknown;
+    sceneId?: unknown;
+    layout?: unknown;
+    seconds?: unknown;
+    command?: unknown;
+    sourceId?: unknown;
+    state?: unknown;
+  };
+  switch (cmd.type) {
+    case 'take':
+    case 'cut':
+    case 'toggle-mic':
+    case 'toggle-captions':
+    case 'ping':
+      return true;
+    case 'select-scene':
+      return typeof cmd.sceneId === 'string' && cmd.sceneId.length > 0;
+    case 'set-layout':
+      return typeof cmd.layout === 'string' && cmd.layout.length > 0;
+    case 'save-clip':
+      return cmd.seconds === undefined || (typeof cmd.seconds === 'number' && cmd.seconds > 0);
+    case 'teleprompter':
+      return isTeleprompterCommand(cmd.command);
+    case 'tally':
+      return (
+        typeof cmd.sourceId === 'string' &&
+        (cmd.state === 'program' || cmd.state === 'preview' || cmd.state === 'off')
+      );
+    default:
+      return false;
+  }
+}
+
+/** Parse a raw relayed message. Null when it is not a director message. */
+export function parseDirectorMessage(raw: string): DirectorMessage | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const msg = parsed as { type?: unknown; token?: unknown; command?: unknown; state?: unknown; role?: unknown };
+    switch (msg.type) {
+      case 'director:auth':
+        return typeof msg.token === 'string' ? { type: 'director:auth', token: msg.token } : null;
+      case 'director:command':
+        return isDirectorCommand(msg.command)
+          ? { type: 'director:command', command: msg.command }
+          : null;
+      case 'director:state':
+        return msg.state && typeof msg.state === 'object'
+          ? { type: 'director:state', state: msg.state as Record<string, unknown> }
+          : null;
+      case 'director:hello':
+        return msg.role === 'host' || msg.role === 'remote'
+          ? { type: 'director:hello', role: msg.role }
+          : null;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Random director token (client-side generation for the invite link
+ * preview only — the server-issued token is authoritative). */
+export function generateDirectorToken(): string {
+  try {
+    const uuid =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    return `dir_${uuid.replace(/-/g, '')}`;
+  } catch {
+    return `dir_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  }
+}
+
+/** Constant-shape comparison so a wrong token takes the same path. */
+export function verifyDirectorToken(stored: string, presented: string): boolean {
+  if (!stored || !presented || stored.length !== presented.length) return false;
+  let diff = 0;
+  for (let i = 0; i < stored.length; i++) {
+    diff |= stored.charCodeAt(i) ^ presented.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/** WebSocket URL for the director room on the API host. */
+export function directorWsUrl(roomId: string, token: string): string {
+  return buildWsUrl(`/ws/director/${encodeURIComponent(roomId)}?token=${encodeURIComponent(token)}`);
+}
+
+/** Issue a director token from the API (authenticated as the streamer). */
+export async function issueDirectorToken(
+  roomId: string,
+  sessionToken: string,
+): Promise<{ token: string; roomId: string; expiresAt: number }> {
+  const res = await fetch('/api/director/token', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ roomId }),
+  });
+  if (!res.ok) {
+    throw new Error(`Director token request failed (${res.status})`);
+  }
+  return (await res.json()) as { token: string; roomId: string; expiresAt: number };
+}
+
+export async function revokeDirectorToken(roomId: string, sessionToken: string): Promise<void> {
+  const res = await fetch('/api/director/token', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ roomId }),
+  });
+  if (!res.ok) {
+    throw new Error(`Director token revoke failed (${res.status})`);
+  }
+}
+
+export type DirectorTransport = {
+  send(data: string): void;
+  close(): void;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: string }) => void) | null;
+  onclose: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+};
+
+export type DirectorTransportFactory = (url: string) => DirectorTransport;
+
+export type RemoteDirectorStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+/**
+ * One side of the director link — used by the studio host (receives
+ * commands) and by a remote device (sends them). The same class serves
+ * both roles; `role` only decides which hello is announced.
+ */
+export class RemoteDirectorSession {
+  private createTransport: DirectorTransportFactory;
+  private transport: DirectorTransport | null = null;
+  private status: RemoteDirectorStatus = 'disconnected';
+  private statusListeners = new Set<(status: RemoteDirectorStatus) => void>();
+  private commandListeners = new Set<(command: DirectorCommand) => void>();
+  private stateListeners = new Set<(state: Record<string, unknown>) => void>();
+  private helloListeners = new Set<(role: 'host' | 'remote') => void>();
+
+  constructor(
+    private roomId: string,
+    private token: string,
+    private role: 'host' | 'remote',
+    options: { createTransport?: DirectorTransportFactory } = {},
+  ) {
+    this.createTransport =
+      options.createTransport ??
+      ((url) => new WebSocket(url) as unknown as DirectorTransport);
+  }
+
+  getStatus(): RemoteDirectorStatus {
+    return this.status;
+  }
+
+  onStatusChange(listener: (status: RemoteDirectorStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onCommand(listener: (command: DirectorCommand) => void): () => void {
+    this.commandListeners.add(listener);
+    return () => this.commandListeners.delete(listener);
+  }
+
+  onState(listener: (state: Record<string, unknown>) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  onHello(listener: (role: 'host' | 'remote') => void): () => void {
+    this.helloListeners.add(listener);
+    return () => this.helloListeners.delete(listener);
+  }
+
+  private setStatus(status: RemoteDirectorStatus): void {
+    this.status = status;
+    for (const listener of this.statusListeners) listener(status);
+  }
+
+  connect(): void {
+    if (this.transport) return;
+    this.setStatus('connecting');
+    const transport = this.createTransport(directorWsUrl(this.roomId, this.token));
+    this.transport = transport;
+    transport.onopen = () => {
+      transport.send(JSON.stringify({ type: 'director:hello', role: this.role }));
+      this.setStatus('connected');
+    };
+    transport.onmessage = (event) => {
+      const msg = parseDirectorMessage(event.data);
+      if (!msg) return;
+      if (msg.type === 'director:command') {
+        for (const listener of this.commandListeners) listener(msg.command);
+      } else if (msg.type === 'director:state') {
+        for (const listener of this.stateListeners) listener(msg.state);
+      } else if (msg.type === 'director:hello') {
+        for (const listener of this.helloListeners) listener(msg.role);
+      }
+    };
+    transport.onerror = () => this.setStatus('error');
+    transport.onclose = () => {
+      this.transport = null;
+      this.setStatus('disconnected');
+    };
+  }
+
+  disconnect(): void {
+    try {
+      this.transport?.close();
+    } catch {
+      // Close is best-effort.
+    }
+    this.transport = null;
+    this.setStatus('disconnected');
+  }
+
+  /** Send a command (remote side). Unknown commands are never sent. */
+  sendCommand(command: DirectorCommand): boolean {
+    if (!this.transport || this.status !== 'connected') return false;
+    if (!isDirectorCommand(command)) return false;
+    this.transport.send(JSON.stringify({ type: 'director:command', command }));
+    return true;
+  }
+
+  /** Broadcast studio state to connected remotes (host side). */
+  sendState(state: Record<string, unknown>): boolean {
+    if (!this.transport || this.status !== 'connected') return false;
+    this.transport.send(JSON.stringify({ type: 'director:state', state }));
+    return true;
+  }
+}

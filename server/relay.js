@@ -6,6 +6,20 @@ import path from 'node:path';
 import http from 'node:http';
 import { getRecordingObject, isS3Enabled, uploadRecordingFile } from './storage.js';
 import { createSessionStore } from './relay/sessionStore.js';
+import { vodArchivalService } from './services/vodArchival.js';
+import {
+  ReplayBuffer,
+  createClip,
+  generatePreview,
+  probeMedia,
+  validateClipRange,
+  writeRecordingManifest,
+  deleteRecordingManifest,
+  findOrphanedRecordings,
+  writeRecoveredManifest,
+  readRecoveredManifests,
+  deleteRecoveredManifest,
+} from './services/recordingDvr.js';
 
 const port = Number(process.env.PORT || 10000);
 const graceMs = Number(process.env.RELAY_RECONNECT_GRACE_MS || 30000);
@@ -19,6 +33,20 @@ const allowedOrigins = new Set(
 );
 const recordingDir = process.env.RELAY_RECORDING_TMP_DIR || '/tmp/chatscream-recordings';
 fs.mkdirSync(recordingDir, { recursive: true });
+// Instant-replay buffer bounds (Assembly Bible Phase 3, item 13).
+const replayBufferSeconds = Math.max(
+  10,
+  Number(process.env.RELAY_REPLAY_BUFFER_SECONDS || 120),
+);
+const replayBufferMaxBytes = Math.max(
+  8 * 1024 * 1024,
+  Number(process.env.RELAY_REPLAY_BUFFER_MAX_MB || 96) * 1024 * 1024,
+);
+// Standardized MP4/H.264/AAC export of finished archives (disable only to
+// debug the transcode path; the raw .mkv is then archived as before).
+const exportMp4Enabled = String(process.env.RECORDING_EXPORT_MP4 || 'true') !== 'false';
+const chunkUploadDir = path.join(recordingDir, 'uploads');
+fs.mkdirSync(chunkUploadDir, { recursive: true });
 
 /** Server-owned broadcast sessions: ids + tickets only exist because the
  *  server created them (see ./relay/sessionStore.js). The ingest socket
@@ -26,6 +54,122 @@ fs.mkdirSync(recordingDir, { recursive: true });
 const sessionStore = createSessionStore();
 /** Runtime state per server-owned session id (sockets, FFmpeg procs). */
 const sessions = new Map();
+/** Recovered recordings (uploaded after a crash, awaiting registration),
+ *  grouped by owner uid. Loaded from disk at startup. */
+const recoveredByUser = new Map();
+
+/** Register one recording's metadata with the account API. */
+const registerRecording = async (authToken, body) => {
+  const response = await fetch(`${authBase}/api/recordings`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${authToken}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`Recording registration failed: ${response.status} ${text}`);
+  }
+  return response.json().catch(() => ({}));
+};
+
+/** Read a raw (binary) request body, bounded. */
+const readBinaryBody = (req, limitBytes = 16 * 1024 * 1024) =>
+  new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+
+/** Pipe a storage object Body (stream / byte array / buffer) into a file. */
+const streamBodyToFile = async (body, filePath) => {
+  if (body?.pipe) {
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(filePath);
+      body.pipe(out);
+      out.on('finish', resolve);
+      out.on('error', reject);
+      body.on('error', reject);
+    });
+    return;
+  }
+  if (typeof body?.transformToByteArray === 'function') {
+    fs.writeFileSync(filePath, Buffer.from(await body.transformToByteArray()));
+    return;
+  }
+  if (typeof body?.arrayBuffer === 'function') {
+    fs.writeFileSync(filePath, Buffer.from(await body.arrayBuffer()));
+    return;
+  }
+  if (Buffer.isBuffer(body)) {
+    fs.writeFileSync(filePath, body);
+    return;
+  }
+  throw new Error('Recording object has no readable body.');
+};
+
+/**
+ * Crash recovery (Assembly Bible Phase 3, item 13): on startup, any
+ * archive file left behind by a dead relay process is uploaded to
+ * persistent storage and recorded as a recovered manifest. The file
+ * itself is deleted only after the upload succeeds, so a failed upload
+ * leaves the recording on disk for the next attempt. Registration
+ * happens when the owner next attaches: the relay sends
+ * `cloud_recordings_recovered` and the client registers each entry
+ * with its own token (the relay never persists auth tokens).
+ */
+const recoverOrphanedRecordings = async () => {
+  if (!isS3Enabled) return;
+  const orphans = findOrphanedRecordings(recordingDir, new Set());
+  for (const orphan of orphans) {
+    const userId = String(orphan.manifest?.userId || '').trim();
+    if (!userId) {
+      console.warn(
+        `Crash recovery: ${orphan.recordingId} has no owner manifest; leaving ${orphan.filePath} on disk.`,
+      );
+      continue;
+    }
+    try {
+      const uploaded = await uploadRecordingFile({
+        filePath: orphan.filePath,
+        userId,
+        recordingId: orphan.recordingId,
+      });
+      const startedAt = Number(orphan.manifest?.startedAt) || orphan.mtimeMs;
+      writeRecoveredManifest(recordingDir, {
+        recordingId: orphan.recordingId,
+        userId,
+        storageKey: uploaded.key,
+        url: uploaded.url,
+        sizeBytes: uploaded.sizeBytes,
+        durationSeconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000)),
+        startedAt: new Date(startedAt).toISOString(),
+      });
+      try { fs.unlinkSync(orphan.filePath); } catch {}
+      deleteRecordingManifest(recordingDir, orphan.recordingId);
+      console.log(`Crash recovery: uploaded orphaned recording ${orphan.recordingId} for ${userId}`);
+    } catch (error) {
+      console.error(`Crash recovery: could not upload ${orphan.recordingId}; leaving on disk:`, error.message);
+    }
+  }
+  for (const manifest of readRecoveredManifests(recordingDir)) {
+    const list = recoveredByUser.get(manifest.userId) || [];
+    list.push(manifest);
+    recoveredByUser.set(manifest.userId, list);
+  }
+};
 
 const corsOrigin = (req) => {
   const origin = String(req.headers.origin || '');
@@ -144,6 +288,8 @@ const createRuntimeSession = (id, ownerUid) => {
     recordingId: '',
     recordingStartedAt: 0,
     recordingPolicy: { allowed: false, storageConfigured: false, remainingBytes: 0 },
+    /** Instant-replay buffer: bounded ring of recent ingest chunks. */
+    replayBuffer: new ReplayBuffer({ maxSeconds: replayBufferSeconds, maxBytes: replayBufferMaxBytes }),
   };
   sessions.set(id, session);
   return session;
@@ -299,6 +445,336 @@ const server = http.createServer(async (req, res) => {
       console.error('Recording download failed:', error);
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ message: 'Recording unavailable.' }));
+    }
+    return;
+  }
+
+  // ── Recording DVR: chunked upload, trim, preview ──────────────────────
+  // Chunked upload (Assembly Bible Phase 3, item 13): the browser streams
+  // recording chunks straight to persistent storage instead of building
+  // one giant in-memory Blob. Each part is a raw binary POST; `complete`
+  // reassembles, exports standardized MP4/H.264/AAC, uploads and registers.
+  if (req.method === 'POST' && parsed.pathname === '/recordings/upload') {
+    const token = readBearer(req);
+    const auth = await verifyToken(token);
+    if (!auth) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Authentication required.' }));
+      return;
+    }
+    const recordingId = String(parsed.searchParams.get('recordingId') || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!recordingId || recordingId.length > 128) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Invalid recordingId.' }));
+      return;
+    }
+    const uploadDirFor = path.join(chunkUploadDir, recordingId);
+    const action = String(parsed.searchParams.get('action') || '');
+
+    if (action === 'parts') {
+      const parts = fs.existsSync(uploadDirFor)
+        ? fs.readdirSync(uploadDirFor).filter((n) => /^part-\d+$/.test(n)).map((n) => Number(n.slice(5))).sort((a, b) => a - b)
+        : [];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ recordingId, parts }));
+      return;
+    }
+
+    if (action === 'complete') {
+      let body = {};
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: error.message }));
+        return;
+      }
+      const totalParts = Math.max(1, Number(parsed.searchParams.get('totalParts') || body.totalParts || 1));
+      const missing = [];
+      for (let part = 0; part < totalParts; part += 1) {
+        if (!fs.existsSync(path.join(uploadDirFor, `part-${part}`))) missing.push(part);
+      }
+      if (missing.length > 0) {
+        res.writeHead(409, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Missing upload parts.', missing }));
+        return;
+      }
+      const assembledPath = path.join(recordingDir, `${recordingId}.webm`);
+      try {
+        const out = fs.createWriteStream(assembledPath);
+        for (let part = 0; part < totalParts; part += 1) {
+          await new Promise((resolve, reject) => {
+            const input = fs.createReadStream(path.join(uploadDirFor, `part-${part}`));
+            input.on('error', reject);
+            input.on('end', resolve);
+            input.pipe(out, { end: false });
+          });
+        }
+        await new Promise((resolve, reject) => {
+          out.on('finish', resolve);
+          out.on('error', reject);
+          out.end();
+        });
+        const durationSeconds = Math.max(0, Number(body.durationSeconds) || 0);
+        let uploaded = null;
+        let format = 'webm';
+        if (exportMp4Enabled) {
+          try {
+            const exported = await vodArchivalService.exportMp4(
+              assembledPath,
+              path.join(recordingDir, `${recordingId}.mp4`),
+              { separateAudioPath: path.join(recordingDir, `${recordingId}.m4a`) },
+            );
+            uploaded = await uploadRecordingFile({
+              filePath: exported.outputPath,
+              userId: auth.uid,
+              recordingId,
+              contentType: 'video/mp4',
+              extension: 'mp4',
+            });
+            format = 'mp4';
+            if (exported.audioPath) {
+              try {
+                await uploadRecordingFile({
+                  filePath: exported.audioPath,
+                  userId: auth.uid,
+                  recordingId,
+                  contentType: 'audio/mp4',
+                  extension: 'm4a',
+                });
+              } catch {}
+              try { if (fs.existsSync(exported.audioPath)) fs.unlinkSync(exported.audioPath); } catch {}
+            }
+            try { if (fs.existsSync(exported.outputPath)) fs.unlinkSync(exported.outputPath); } catch {}
+          } catch (exportError) {
+            console.warn(`Chunked upload MP4 export failed for ${recordingId}:`, exportError.message);
+            uploaded = null;
+          }
+        }
+        if (!uploaded) {
+          uploaded = await uploadRecordingFile({ filePath: assembledPath, userId: auth.uid, recordingId, contentType: 'video/webm', extension: 'webm' });
+        }
+        await registerRecording(token, {
+          id: recordingId,
+          title: String(body.title || `Live show ${new Date().toLocaleString()}`).slice(0, 160),
+          url: uploaded.url,
+          storageKey: uploaded.key,
+          sizeBytes: uploaded.sizeBytes,
+          durationSeconds,
+          format,
+          createdAt: new Date().toISOString(),
+          destinations: [],
+        });
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          recordingId,
+          storageKey: uploaded.key,
+          url: uploaded.url,
+          sizeBytes: uploaded.sizeBytes,
+          durationSeconds,
+          format,
+        }));
+      } catch (error) {
+        console.error('Chunked upload finalize failed:', error);
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: error.message }));
+      } finally {
+        try { if (fs.existsSync(assembledPath)) fs.unlinkSync(assembledPath); } catch {}
+        try { fs.rmSync(uploadDirFor, { recursive: true, force: true }); } catch {}
+      }
+      return;
+    }
+
+    // Default action: store one raw part.
+    const part = Number(parsed.searchParams.get('part') || '0');
+    if (!Number.isInteger(part) || part < 0 || part > 10000) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Invalid part index.' }));
+      return;
+    }
+    try {
+      const bytes = await readBinaryBody(req);
+      fs.mkdirSync(uploadDirFor, { recursive: true });
+      fs.writeFileSync(path.join(uploadDirFor, `part-${part}`), bytes);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ recordingId, part, sizeBytes: bytes.length }));
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+    }
+    return;
+  }
+
+  // Shared ownership check for stored-recording derivatives.
+  const ownsRecordingKey = (uid, key) =>
+    String(key || '').startsWith(`recordings/${String(uid).replace(/[^a-zA-Z0-9_-]/g, '_')}/`);
+
+  // POST /recordings/trim — cut a standardized MP4 clip out of a stored
+  // recording ({ key, startSeconds, endSeconds, title? }). Read-only on
+  // the source; the derivative is uploaded and registered as its own
+  // recording. The broadcast is never involved.
+  if (req.method === 'POST' && parsed.pathname === '/recordings/trim') {
+    const token = readBearer(req);
+    const auth = await verifyToken(token);
+    if (!auth) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Authentication required.' }));
+      return;
+    }
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+      return;
+    }
+    const key = String(body.key || '');
+    if (!ownsRecordingKey(auth.uid, key)) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Recording does not belong to this account.' }));
+      return;
+    }
+    const trimId = `trim_${randomUUID()}`;
+    const sourcePath = path.join(recordingDir, `${trimId}-source`);
+    const outputPath = path.join(recordingDir, `${trimId}.mp4`);
+    try {
+      const object = await getRecordingObject(key);
+      await streamBodyToFile(object.Body, sourcePath);
+      const info = await probeMedia(sourcePath);
+      const checked = validateClipRange({
+        startSeconds: body.startSeconds,
+        endSeconds: body.endSeconds,
+        durationSeconds: info.durationSeconds,
+      });
+      if (!checked.valid) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: checked.error }));
+        return;
+      }
+      const clip = await createClip({
+        sourcePath,
+        startSeconds: checked.startSeconds,
+        endSeconds: checked.endSeconds,
+        outputPath,
+        durationSeconds: info.durationSeconds,
+      });
+      const uploaded = await uploadRecordingFile({
+        filePath: outputPath,
+        userId: auth.uid,
+        recordingId: trimId,
+        contentType: 'video/mp4',
+        extension: 'mp4',
+      });
+      await registerRecording(token, {
+        id: trimId,
+        title: String(body.title || `Trimmed clip ${new Date().toLocaleString()}`).slice(0, 160),
+        url: uploaded.url,
+        storageKey: uploaded.key,
+        sizeBytes: uploaded.sizeBytes,
+        durationSeconds: clip.durationSeconds,
+        format: 'mp4',
+        createdAt: new Date().toISOString(),
+        destinations: [],
+      });
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        recordingId: trimId,
+        storageKey: uploaded.key,
+        url: uploaded.url,
+        sizeBytes: uploaded.sizeBytes,
+        startSeconds: clip.startSeconds,
+        endSeconds: clip.endSeconds,
+        durationSeconds: clip.durationSeconds,
+        format: 'mp4',
+      }));
+    } catch (error) {
+      console.error('Recording trim failed:', error);
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+    } finally {
+      try { if (fs.existsSync(sourcePath)) fs.unlinkSync(sourcePath); } catch {}
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch {}
+    }
+    return;
+  }
+
+  // POST /recordings/preview — poster frame + short preview clip for a
+  // stored recording ({ key, atSeconds?, previewSeconds? }). Derivatives
+  // are uploaded but NOT registered as recordings; the caller downloads
+  // them via /recordings/download with the returned keys.
+  if (req.method === 'POST' && parsed.pathname === '/recordings/preview') {
+    const token = readBearer(req);
+    const auth = await verifyToken(token);
+    if (!auth) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Authentication required.' }));
+      return;
+    }
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+      return;
+    }
+    const key = String(body.key || '');
+    if (!ownsRecordingKey(auth.uid, key)) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Recording does not belong to this account.' }));
+      return;
+    }
+    const previewId = `preview_${randomUUID()}`;
+    const sourcePath = path.join(recordingDir, `${previewId}-source`);
+    const clipPath = path.join(recordingDir, `${previewId}.mp4`);
+    const posterPath = path.join(recordingDir, `${previewId}.jpg`);
+    try {
+      const object = await getRecordingObject(key);
+      await streamBodyToFile(object.Body, sourcePath);
+      const info = await probeMedia(sourcePath);
+      const preview = await generatePreview({
+        sourcePath,
+        atSeconds: body.atSeconds,
+        previewSeconds: body.previewSeconds,
+        outputPath: clipPath,
+        posterPath,
+        durationSeconds: info.durationSeconds,
+      });
+      const clipUploaded = await uploadRecordingFile({
+        filePath: clipPath,
+        userId: auth.uid,
+        recordingId: previewId,
+        contentType: 'video/mp4',
+        extension: 'mp4',
+      });
+      const posterUploaded = await uploadRecordingFile({
+        filePath: posterPath,
+        userId: auth.uid,
+        recordingId: `${previewId}-poster`,
+        contentType: 'image/jpeg',
+        extension: 'jpg',
+      });
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        recordingId: previewId,
+        previewKey: clipUploaded.key,
+        previewUrl: clipUploaded.url,
+        previewSizeBytes: clipUploaded.sizeBytes,
+        previewSeconds: preview.previewSeconds,
+        posterKey: posterUploaded.key,
+        posterUrl: posterUploaded.url,
+        atSeconds: preview.atSeconds,
+        durationSeconds: info.durationSeconds,
+      }));
+    } catch (error) {
+      console.error('Recording preview failed:', error);
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: error.message }));
+    } finally {
+      try { if (fs.existsSync(sourcePath)) fs.unlinkSync(sourcePath); } catch {}
+      try { if (fs.existsSync(clipPath)) fs.unlinkSync(clipPath); } catch {}
+      try { if (fs.existsSync(posterPath)) fs.unlinkSync(posterPath); } catch {}
     }
     return;
   }
@@ -524,6 +1000,19 @@ const startArchive = (session) => {
   session.recordingId = randomUUID();
   session.recordingPath = path.join(recordingDir, `${session.recordingId}.mkv`);
   session.recordingStartedAt = Date.now();
+  // Crash-recovery journal: removed only when the archive finalizes
+  // cleanly, so a relay crash leaves a recoverable record behind.
+  try {
+    writeRecordingManifest(recordingDir, {
+      recordingId: session.recordingId,
+      userId: session.userId,
+      startedAt: session.recordingStartedAt,
+      filePath: session.recordingPath,
+      destinations: Array.from(session.destinations.values()).map((dest) => dest.platform || dest.name || 'custom'),
+    });
+  } catch (error) {
+    console.warn('Could not write recording manifest:', error.message);
+  }
   session.recordingProc = spawn('ffmpeg', buildArchiveArgs(session.recordingPath));
   session.recordingProc.on('error', (error) => {
     console.error('Cloud archive FFmpeg failed:', error);
@@ -556,40 +1045,83 @@ const finalizeArchiveSnapshot = async (snapshot, session) => {
 
   try {
     if (!fs.existsSync(filePath) || fs.statSync(filePath).size < 1024) throw new Error('Cloud archive is empty.');
-    const uploaded = await uploadRecordingFile({
-      filePath,
-      userId,
-      recordingId,
-    });
     const durationSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
-    const registered = await fetch(`${authBase}/api/recordings`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${authToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        id: recordingId,
-        title: `Live show ${new Date(startedAt).toLocaleString()}`,
-        url: uploaded.url,
-        storageKey: uploaded.key,
-        sizeBytes: uploaded.sizeBytes,
-        durationSeconds,
-        format: 'mkv',
-        createdAt: new Date(startedAt).toISOString(),
-        destinations,
-      }),
-    });
-    if (!registered.ok) {
-      const text = await registered.text();
-      throw new Error(`Recording uploaded but account registration failed: ${registered.status} ${text}`);
+
+    // Standardized export: transcode the raw .mkv archive to MP4/H.264/AAC
+    // (+ separate audio track when present). A failed export falls back to
+    // archiving the original file so the recording is never lost.
+    let uploaded = null;
+    let format = 'mkv';
+    let audioStorageKey = '';
+    let audioUrl = '';
+    if (exportMp4Enabled) {
+      try {
+        const exported = await vodArchivalService.exportMp4(
+          filePath,
+          path.join(recordingDir, `${recordingId}.mp4`),
+          { separateAudioPath: path.join(recordingDir, `${recordingId}.m4a`) },
+        );
+        uploaded = await uploadRecordingFile({
+          filePath: exported.outputPath,
+          userId,
+          recordingId,
+          contentType: 'video/mp4',
+          extension: 'mp4',
+        });
+        format = 'mp4';
+        if (exported.audioPath) {
+          try {
+            const audioUploaded = await uploadRecordingFile({
+              filePath: exported.audioPath,
+              userId,
+              recordingId,
+              contentType: 'audio/mp4',
+              extension: 'm4a',
+            });
+            audioStorageKey = audioUploaded.key;
+            audioUrl = audioUploaded.url;
+          } catch (audioError) {
+            console.warn(`Separate audio track upload failed for ${recordingId}:`, audioError.message);
+          } finally {
+            try { if (fs.existsSync(exported.audioPath)) fs.unlinkSync(exported.audioPath); } catch {}
+          }
+        }
+        try { if (fs.existsSync(exported.outputPath)) fs.unlinkSync(exported.outputPath); } catch {}
+      } catch (exportError) {
+        console.warn(`MP4 export failed for ${recordingId}, archiving original .mkv:`, exportError.message);
+        uploaded = null;
+      }
     }
+    if (!uploaded) {
+      uploaded = await uploadRecordingFile({
+        filePath,
+        userId,
+        recordingId,
+      });
+    }
+
+    await registerRecording(authToken, {
+      id: recordingId,
+      title: `Live show ${new Date(startedAt).toLocaleString()}`,
+      url: uploaded.url,
+      storageKey: uploaded.key,
+      audioStorageKey: audioStorageKey || undefined,
+      audioUrl: audioUrl || undefined,
+      sizeBytes: uploaded.sizeBytes,
+      durationSeconds,
+      format,
+      createdAt: new Date(startedAt).toISOString(),
+      destinations,
+    });
+    deleteRecordingManifest(recordingDir, recordingId);
     if (session) {
       send(session, {
         type: 'cloud_recording_saved',
         recordingId,
         sizeBytes: uploaded.sizeBytes,
         durationSeconds,
+        format,
+        audioStorageKey: audioStorageKey || undefined,
       });
     }
     console.log(`Cloud DVR saved for ${userId}: ${recordingId}`);
@@ -638,6 +1170,87 @@ const rotateArchive = (session) => {
   session.recordingStartedAt = 0;
   void finalizeArchiveSnapshot(snapshot, session);
   startArchive(session);
+};
+
+/**
+ * Instant replay (Assembly Bible Phase 3, item 13): cut a clip out of
+ * the replay buffer without interrupting the broadcast. The buffer holds
+ * the init segment + recent ingest chunks; the clip is materialized to a
+ * temp file, transcoded to standardized MP4/H.264/AAC, uploaded, and
+ * registered — all in a separate process from the live archive.
+ *
+ * `startSecondsAgo`/`durationSeconds` describe the window ending
+ * `startSecondsAgo` seconds ago (0 = right now). When the session has no
+ * auth token (ticket attach), the clip is uploaded but registration is
+ * left to the client, which re-registers with its own token.
+ */
+const createReplayClip = async (session, { startSecondsAgo = 0, durationSeconds = 30 }) => {
+  const duration = Math.max(1, Math.min(Number(durationSeconds) || 30, 600));
+  const ago = Math.max(0, Number(startSecondsAgo) || 0);
+  const nowMs = Date.now();
+  const endMs = nowMs - ago * 1000;
+  const startMs = endMs - duration * 1000;
+  const window = session.replayBuffer.clipWindow(startMs, endMs);
+  if (!window) {
+    const stats = session.replayBuffer.stats();
+    throw new Error(
+      stats.entries === 0
+        ? 'Replay buffer is empty — no recent footage to clip.'
+        : 'Requested clip is outside the replay buffer window.',
+    );
+  }
+  const clipId = `clip_${randomUUID()}`;
+  const sourcePath = path.join(recordingDir, `${clipId}.webm`);
+  const outputPath = path.join(recordingDir, `${clipId}.mp4`);
+  try {
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(sourcePath);
+      out.on('finish', resolve);
+      out.on('error', reject);
+      out.write(window.init);
+      for (const chunk of window.chunks) out.write(chunk);
+      out.end();
+    });
+    const probe = await probeMedia(sourcePath).catch(() => ({ durationSeconds: 0 }));
+    const clip = await createClip({
+      sourcePath,
+      startSeconds: 0,
+      endSeconds: duration,
+      outputPath,
+      durationSeconds: probe.durationSeconds || undefined,
+    });
+    const uploaded = await uploadRecordingFile({
+      filePath: outputPath,
+      userId: session.userId,
+      recordingId: clipId,
+      contentType: 'video/mp4',
+      extension: 'mp4',
+    });
+    const registration = {
+      id: clipId,
+      title: `Instant replay clip ${new Date().toLocaleString()}`,
+      url: uploaded.url,
+      storageKey: uploaded.key,
+      sizeBytes: uploaded.sizeBytes,
+      durationSeconds: clip.durationSeconds,
+      format: 'mp4',
+      createdAt: new Date().toISOString(),
+      destinations: Array.from(session.destinations.values()).map((dest) => dest.platform || dest.name || 'custom'),
+    };
+    let registered = false;
+    if (session.authToken) {
+      try {
+        await registerRecording(session.authToken, registration);
+        registered = true;
+      } catch (error) {
+        console.warn(`Replay clip ${clipId} uploaded but registration failed:`, error.message);
+      }
+    }
+    return { ...registration, recordingId: clipId, registered };
+  } finally {
+    try { if (fs.existsSync(sourcePath)) fs.unlinkSync(sourcePath); } catch {}
+    try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch {}
+  }
 };
 
 const destroySession = async (session) => {
@@ -719,7 +1332,14 @@ wss.on('connection', (ws, req) => {
       cloudRecordingEnabled: session.cloudRecordingAllowed,
       cloudStorageConfigured: Boolean(session.recordingPolicy.storageConfigured),
       cloudRemainingBytes: session.recordingPolicy.remainingBytes || 0,
+      replayBufferSeconds,
     });
+    // Crash-recovered recordings uploaded at startup, awaiting
+    // registration with the client's token (see recoverOrphanedRecordings).
+    const recovered = recoveredByUser.get(uid) || [];
+    if (recovered.length > 0) {
+      send(session, { type: 'cloud_recordings_recovered', recordings: recovered });
+    }
     statsTimer = setInterval(() => {
       if (!session.authenticated || session.procs.size === 0 || session.bytesReceived === 0) return;
       const now = Date.now();
@@ -780,7 +1400,11 @@ wss.on('connection', (ws, req) => {
         // keyframe. It becomes the segment late-joining processes get.
         session.initSegment = data;
         session.awaitingInit = false;
+        session.replayBuffer.setInitSegment(data);
       }
+      // Instant-replay buffer: bounded ring of recent chunks (never the
+      // archive — clips cut from here cannot interrupt the broadcast).
+      session.replayBuffer.push(data, Date.now());
       for (const proc of session.procs.values()) {
         if (!proc.stdin.writable) continue;
         if (proc.stdin.writableLength > SERVER_WRITE_HIGH_WATERMARK) {
@@ -846,6 +1470,37 @@ wss.on('connection', (ws, req) => {
         session.destinations.set(dest.id, dest);
         spawnDestination(session, dest);
       }
+    } else if (msg.type === 'create_clip') {
+      // Instant replay: cut a clip from the replay buffer without
+      // interrupting the broadcast or the cloud archive.
+      try {
+        const clip = await createReplayClip(session, {
+          startSecondsAgo: msg.startSecondsAgo,
+          durationSeconds: msg.durationSeconds,
+        });
+        send(session, {
+          type: 'replay_clip_ready',
+          recordingId: clip.recordingId,
+          url: clip.url,
+          storageKey: clip.storageKey,
+          sizeBytes: clip.sizeBytes,
+          durationSeconds: clip.durationSeconds,
+          registered: clip.registered,
+        });
+      } catch (error) {
+        send(session, { type: 'replay_clip_error', message: error.message });
+      }
+    } else if (msg.type === 'recovered_registered') {
+      // The client registered crash-recovered recordings with its own
+      // token; the relay can forget them now.
+      const ids = Array.isArray(msg.recordingIds) ? msg.recordingIds : [];
+      const remaining = (recoveredByUser.get(session.userId) || []).filter((entry) => {
+        if (!ids.includes(entry.recordingId)) return true;
+        deleteRecoveredManifest(recordingDir, entry.recordingId);
+        return false;
+      });
+      if (remaining.length > 0) recoveredByUser.set(session.userId, remaining);
+      else recoveredByUser.delete(session.userId);
     } else if (msg.type === 'stop') {
       await destroySession(session);
       ws.close(1000, 'Broadcast stopped');
@@ -885,8 +1540,15 @@ try {
   process.exit(1);
 }
 
+// Crash recovery runs before the relay accepts traffic: orphaned
+// archives from a previous process are uploaded first, so a restart
+// never silently drops a recording.
+await recoverOrphanedRecordings().catch((error) => {
+  console.error('Crash recovery sweep failed:', error);
+});
+
 server.listen(port, '0.0.0.0', () => {
   console.log(
-    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; standbyDelay=${standbyDelayMs}ms; cloudDvr=${isS3Enabled}`,
+    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; standbyDelay=${standbyDelayMs}ms; cloudDvr=${isS3Enabled}; replayBuffer=${replayBufferSeconds}s`,
   );
 });

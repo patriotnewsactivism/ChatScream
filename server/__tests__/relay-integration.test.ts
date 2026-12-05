@@ -570,6 +570,46 @@ describe('relay ingest (server/relay.js)', () => {
     expect(goneRes.status).toBe(404);
   }, 60000);
 
+  it('answers create_clip from the replay buffer without interrupting the broadcast', async () => {
+    const { body } = await createSession(GOOD_TOKEN);
+    const sessionId = body.sessionId as string;
+
+    const live = connectWs(`session=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(body.ticket)}`);
+    await live.waitForMessage((m) => m.type === 'authenticated');
+    live.ws.send(JSON.stringify({ type: 'start', destinations: [] }));
+    // Feed real media slowly so the replay buffer covers a full second.
+    for (let off = 0; off < mediaFixture.length; off += 8192) {
+      live.ws.send(mediaFixture.subarray(off, off + 8192));
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    live.ws.send(JSON.stringify({ type: 'create_clip', startSecondsAgo: 0, durationSeconds: 1 }));
+    // No persistent storage is configured in this test env, so the clip
+    // can transcode but never upload: the relay must answer with an
+    // error (storage, or window coverage if timing slipped) — not die,
+    // and the broadcast session must survive the attempt.
+    const err = await live.waitForMessage((m) => m.type === 'replay_clip_error');
+    expect(err.message).toMatch(/storage is not configured|replay buffer window/i);
+    const statusRes = await fetch(`http://127.0.0.1:${relayPort}/api/broadcast/sessions/${sessionId}`, {
+      headers: { authorization: `Bearer ${GOOD_TOKEN}` },
+    });
+    expect(statusRes.status).toBe(200);
+    expect((await statusRes.json()).live).toBe(false);
+    live.ws.send(JSON.stringify({ type: 'stop' }));
+    await live.waitForClose();
+  }, 30000);
+
+  it('reports an empty replay buffer instead of hanging', async () => {
+    const { body } = await createSession(GOOD_TOKEN);
+    const sessionId = body.sessionId as string;
+    const live = connectWs(`session=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(body.ticket)}`);
+    await live.waitForMessage((m) => m.type === 'authenticated');
+    live.ws.send(JSON.stringify({ type: 'create_clip', startSecondsAgo: 0, durationSeconds: 30 }));
+    const err = await live.waitForMessage((m) => m.type === 'replay_clip_error');
+    expect(err.message).toMatch(/Replay buffer is empty/);
+    live.ws.send(JSON.stringify({ type: 'stop' }));
+    await live.waitForClose();
+  }, 30000);
+
   it('does not leak session status to non-owners', async () => {
     const { body } = await createSession(GOOD_TOKEN);
     const res = await fetch(

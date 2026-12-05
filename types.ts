@@ -51,6 +51,10 @@ export interface MediaAsset {
   type: MediaType;
   url: string;
   name: string;
+  /** IndexedDB library id when this asset is persisted locally (item 10). */
+  libraryId?: string;
+  /** True when the asset is restored from persistent local storage. */
+  persistent?: boolean;
 }
 
 export interface SceneSource {
@@ -80,6 +84,12 @@ export interface SceneSource {
   rotation?: number;
   /** Crop insets in source pixels. */
   crop?: { top: number; bottom: number; left: number; right: number };
+  /**
+   * Green-screen key for this source (Phase 3, item 14). When set and
+   * enabled, the compositor keys the source out on the GPU (WebGL) with
+   * a Canvas 2D fallback — see services/compositor/chromaKey.ts.
+   */
+  chromaKey?: import('./services/compositor/chromaKey').ChromaKeySettings;
 }
 
 export interface SceneTransition {

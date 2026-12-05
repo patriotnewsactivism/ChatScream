@@ -166,20 +166,24 @@ export const uploadFile = async (file, baseUrl = '') => {
   return { url, key: localFilename, storage: 'local' };
 };
 
-/** Upload a completed relay archive without reading the whole video into RAM. */
+/** Upload a completed relay archive without reading the whole video into RAM.
+ *  `extension`/`contentType` default to the legacy .mkv archive; MP4 exports,
+ *  clips, previews and audio tracks pass their own. */
 export const uploadRecordingFile = async ({
   filePath,
   userId,
   recordingId,
   contentType = 'video/x-matroska',
+  extension = 'mkv',
 }) => {
   if (!filePath || !fs.existsSync(filePath)) throw new Error('Recording file is missing.');
 
   const safeUser = String(userId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeId = String(recordingId || randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const key = `recordings/${safeUser}/${safeId}.mkv`;
+  const safeExt = String(extension || 'mkv').replace(/[^a-zA-Z0-9]/g, '') || 'mkv';
+  const key = `recordings/${safeUser}/${safeId}.${safeExt}`;
   const stat = fs.statSync(filePath);
-  const contentDisposition = `attachment; filename="chatscream-${safeId}.mkv"`;
+  const contentDisposition = `attachment; filename="chatscream-${safeId}.${safeExt}"`;
 
   const client = await getS3Client();
   if (client) {
@@ -316,6 +320,17 @@ export const deleteFile = async (key) => {
     return true;
   }
   return false;
+};
+
+/**
+ * Delete a stored recording object (retention sweep / user delete).
+ * Only `recordings/` keys are ever deleted through this path.
+ */
+export const deleteRecordingObject = async (key) => {
+  if (!String(key || '').startsWith('recordings/')) {
+    throw new Error('Invalid recording key.');
+  }
+  return deleteFile(key);
 };
 
 export const testRecordingStorage = async () => {

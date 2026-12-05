@@ -18,6 +18,61 @@ import { LayoutMode } from '../../types';
 import { beginLayerTransform, buildContentLayers, coverFit } from './layers';
 import type { RenderLayer } from './layers';
 import type { FrameState, OverlayRuntime } from './frame';
+import { drawEngineGraphics } from '../graphics/render';
+import { applyChromaKeyToImageData, isChromaKeyEnabled } from './chromaKey';
+import type { ChromaKeySettings } from './chromaKey';
+import {
+  formatCaptionText,
+  normalizeCaptionGraphics,
+  wrapCaptionLines,
+} from '../captionGraphics';
+
+/**
+ * One scratch canvas per keyed source element, reused across frames so
+ * the 2D chroma-key fallback does not allocate a canvas per frame.
+ * The scratch is capped at 960px on its long edge: keying is a
+ * compatibility fallback, and full-HD getImageData per frame is too slow
+ * on the low-end devices the 2D backend exists for.
+ */
+const KEYED_SCRATCH_MAX = 960;
+const keyedScratch = new WeakMap<object, HTMLCanvasElement>();
+
+/**
+ * Key a source element into a scratch canvas and return it with its
+ * (possibly downscaled) source rect. Null when keying is unavailable
+ * (no 2D context, e.g. jsdom) — the caller then draws unkeyed.
+ */
+function getKeyedSource(
+  el: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+  src: { sx: number; sy: number; sw: number; sh: number },
+  settings: ChromaKeySettings,
+): { canvas: HTMLCanvasElement; sw: number; sh: number } | null {
+  let canvas = keyedScratch.get(el);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    keyedScratch.set(el, canvas);
+  }
+  const scale = Math.min(1, KEYED_SCRATCH_MAX / Math.max(src.sw, src.sh));
+  const w = Math.max(1, Math.round(src.sw * scale));
+  const h = Math.max(1, Math.round(src.sh * scale));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(el, src.sx, src.sy, src.sw, src.sh, 0, 0, w, h);
+  let imageData: ImageData;
+  try {
+    imageData = ctx.getImageData(0, 0, w, h);
+  } catch {
+    return null;
+  }
+  applyChromaKeyToImageData(imageData.data, settings);
+  ctx.putImageData(imageData, 0, 0);
+  return { canvas, sw: w, sh: h };
+}
 
 function isVideoReady(el: HTMLVideoElement | null): boolean {
   return !!el && el.readyState >= 2 && el.videoWidth > 0;
@@ -75,23 +130,40 @@ export function drawLayer(
   if (!src) {
     return;
   }
+
+  // Green-screen key (Phase 3, item 14): key the source into a scratch
+  // canvas first, then draw the keyed canvas with the same geometry.
+  // When keying is unavailable the layer draws unkeyed rather than
+  // disappearing.
+  let drawEl: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement = el;
+  let drawSrc = src;
+  if (isChromaKeyEnabled(layer.chromaKey)) {
+    const keyed = getKeyedSource(el, src, layer.chromaKey as ChromaKeySettings);
+    if (keyed) {
+      drawEl = keyed.canvas;
+      drawSrc = { sx: 0, sy: 0, sw: keyed.sw, sh: keyed.sh };
+    }
+  }
+
   try {
     ctx.save();
     ctx.beginPath();
     ctx.rect(layer.x, layer.y, layer.width, layer.height);
     ctx.clip();
 
+    // A keyed source draws from the scratch canvas, but it is still the
+    // same video underneath, so cover-fit still applies.
     if (layer.cover && el instanceof HTMLVideoElement) {
-      const fit = coverFit(src.sw, src.sh, layer.width, layer.height);
+      const fit = coverFit(drawSrc.sw, drawSrc.sh, layer.width, layer.height);
       if (layer.mirror) {
         ctx.translate(layer.x + layer.width, 0);
         ctx.scale(-1, 1);
         ctx.drawImage(
-          el,
-          src.sx,
-          src.sy,
-          src.sw,
-          src.sh,
+          drawEl,
+          drawSrc.sx,
+          drawSrc.sy,
+          drawSrc.sw,
+          drawSrc.sh,
           fit.offsetX,
           layer.y + fit.offsetY,
           fit.drawnW,
@@ -99,11 +171,11 @@ export function drawLayer(
         );
       } else {
         ctx.drawImage(
-          el,
-          src.sx,
-          src.sy,
-          src.sw,
-          src.sh,
+          drawEl,
+          drawSrc.sx,
+          drawSrc.sy,
+          drawSrc.sw,
+          drawSrc.sh,
           layer.x + fit.offsetX,
           layer.y + fit.offsetY,
           fit.drawnW,
@@ -113,9 +185,9 @@ export function drawLayer(
     } else if (layer.mirror) {
       ctx.translate(layer.x + layer.width, 0);
       ctx.scale(-1, 1);
-      ctx.drawImage(el, src.sx, src.sy, src.sw, src.sh, 0, layer.y, layer.width, layer.height);
+      ctx.drawImage(drawEl, drawSrc.sx, drawSrc.sy, drawSrc.sw, drawSrc.sh, 0, layer.y, layer.width, layer.height);
     } else {
-      ctx.drawImage(el, src.sx, src.sy, src.sw, src.sh, layer.x, layer.y, layer.width, layer.height);
+      ctx.drawImage(drawEl, drawSrc.sx, drawSrc.sy, drawSrc.sw, drawSrc.sh, layer.x, layer.y, layer.width, layer.height);
     }
     ctx.restore();
   } finally {
@@ -179,6 +251,8 @@ export function drawContentLayers(
       resolveImage: state.resolveImage,
       resolveVideo: state.resolveVideo,
       mirrorCamera: state.mirrorCamera,
+      chromaKey: state.chromaKey,
+      portrait: state.portrait,
     },
     w,
     h,
@@ -591,6 +665,87 @@ export function drawOverlays2D(
       });
     }
   }
+
+  // Graphics engine (Phase 3, item 12): editable items + branding kits.
+  // Drawn last so engine graphics sit on top of the legacy overlays.
+  // This is the program-output path — the WebGL backend reuses this same
+  // pass on its offscreen overlay canvas, so preview and program match.
+  drawEngineGraphics(
+    ctx,
+    state.engineGraphics,
+    runtime.graphics,
+    w,
+    h,
+    state.resolveImage,
+    state.resolveVideo,
+  );
+
+  // Live captions (Phase 3, item 14): burned into the program feed with
+  // the configured graphics. Drawn last so they sit above every overlay.
+  drawLiveCaptions(ctx, state, w, h);
+}
+
+/**
+ * Draw the live caption (speech-to-text) with the configured graphics:
+ * wrapped lines, background pill, optional outline, top/center/bottom
+ * position. The font size is authored for a 1080p frame and scaled to
+ * the actual output height.
+ */
+export function drawLiveCaptions(
+  ctx: CanvasRenderingContext2D,
+  state: FrameState,
+  w: number,
+  h: number,
+): void {
+  const text = state.caption?.trim();
+  const graphics = state.captionGraphics;
+  if (!text || !graphics?.enabled) return;
+  const settings = normalizeCaptionGraphics(graphics);
+  const scale = h / 1080;
+  const fontSize = Math.max(12, Math.round(settings.fontSize * scale));
+  const lines = wrapCaptionLines(
+    formatCaptionText(text, settings),
+    settings.maxCharsPerLine,
+    settings.maxLines,
+  );
+  if (lines.length === 0) return;
+
+  const lineHeight = Math.round(fontSize * 1.35);
+  const padX = Math.round(12 * scale);
+  const padY = Math.round(4 * scale);
+  const blockH = lines.length * lineHeight + padY * 2;
+  const margin = Math.round(24 * scale);
+  const top =
+    settings.position === 'top'
+      ? margin
+      : settings.position === 'center'
+        ? Math.round((h - blockH) / 2)
+        : h - blockH - margin;
+
+  ctx.save();
+  ctx.font = `${fontSize}px ${settings.fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  lines.forEach((line, i) => {
+    const lineW = ctx.measureText(line).width;
+    const pillW = lineW + padX * 2;
+    const pillX = (w - pillW) / 2;
+    const pillY = top + i * lineHeight;
+    ctx.globalAlpha = settings.backgroundOpacity;
+    ctx.fillStyle = settings.backgroundColor;
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, lineHeight, 6 * scale);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = settings.textColor;
+    if (settings.outline) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.lineWidth = Math.max(1, Math.round(2 * scale));
+      ctx.strokeText(line, w / 2, pillY + lineHeight / 2);
+    }
+    ctx.fillText(line, w / 2, pillY + lineHeight / 2);
+  });
+  ctx.restore();
 }
 
 /** Full 2D frame: background + content layers + overlays. */

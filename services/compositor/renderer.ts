@@ -345,6 +345,8 @@ export class ProgramRenderer {
         resolveVideo: state.resolveVideo,
         resolveGuest: state.resolveGuest,
         mirrorCamera: state.mirrorCamera,
+        chromaKey: state.chromaKey,
+        portrait: state.portrait,
       },
       width,
       height,

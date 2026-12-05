@@ -26,6 +26,7 @@ import type { RenderLayer } from './layers';
 import { drawOverlays2D } from './render2d';
 import type { FrameState, OverlayRuntime } from './frame';
 import type { TransitionFrame } from './transitions';
+import { CHROMA_KEY_FRAG, hexToRgb, isChromaKeyEnabled } from './chromaKey';
 
 export type GLContext = WebGLRenderingContext | WebGL2RenderingContext;
 
@@ -211,6 +212,13 @@ export class WebGLCompositor {
   private height: number;
   private layerProgram: WebGLProgram;
   private compositeProgram: WebGLProgram;
+  /**
+   * Chroma-key layer program (Phase 3, item 14). Compiled best-effort:
+   * null when the shader fails to compile, in which case keyed layers
+   * fall back to the plain layer program (no keying) instead of breaking
+   * the frame.
+   */
+  private chromaProgram: WebGLProgram | null = null;
   private quadBuffer: WebGLBuffer | null;
   private framebuffer: WebGLFramebuffer | null;
   private frameTextures: [WebGLTexture, WebGLTexture];
@@ -236,6 +244,12 @@ export class WebGLCompositor {
 
     this.layerProgram = createProgram(gl, LAYER_VERT, LAYER_FRAG);
     this.compositeProgram = createProgram(gl, COMPOSITE_VERT, COMPOSITE_FRAG);
+    try {
+      this.chromaProgram = createProgram(gl, LAYER_VERT, CHROMA_KEY_FRAG);
+    } catch (err) {
+      console.warn('WebGL: chroma-key shader unavailable, keyed layers draw unkeyed', err);
+      this.chromaProgram = null;
+    }
 
     // Unit quad (0..1), two triangles.
     this.quadBuffer = gl.createBuffer();
@@ -455,6 +469,82 @@ export class WebGLCompositor {
   }
 
   /**
+   * Draw one layer with the chroma-key program (Phase 3, item 14). The
+   * vertex stage is shared with the plain layer program; only the
+   * fragment shader differs. Callers check `hasChromaProgram()` first.
+   */
+  private drawKeyedLayerQuad(
+    layer: RenderLayer,
+    texture: WebGLTexture,
+    key: { r: number; g: number; b: number },
+  ): void {
+    const program = this.chromaProgram;
+    if (!program) return;
+    const gl = this.gl;
+    const el = layer.element;
+    if (!el) return;
+    const naturalW =
+      el instanceof HTMLVideoElement
+        ? el.videoWidth || el.clientWidth
+        : (el as HTMLImageElement).naturalWidth || (el as HTMLCanvasElement).width;
+    const naturalH =
+      el instanceof HTMLVideoElement
+        ? el.videoHeight || el.clientHeight
+        : (el as HTMLImageElement).naturalHeight || (el as HTMLCanvasElement).height;
+    if (!naturalW || !naturalH) return;
+
+    const crop = layer.crop ?? { top: 0, bottom: 0, left: 0, right: 0 };
+    const sx = Math.min(crop.left, naturalW - 1);
+    const sy = Math.min(crop.top, naturalH - 1);
+    const sw = Math.max(1, naturalW - sx - crop.right);
+    const sh = Math.max(1, naturalH - sy - crop.bottom);
+    const u0 = sx / naturalW;
+    const u1 = (sx + sw) / naturalW;
+    const v0 = sy / naturalH;
+    const v1 = (sy + sh) / naturalH;
+
+    let rect: [number, number, number, number] = [layer.x, layer.y, layer.width, layer.height];
+    if (layer.cover) {
+      const fit = coverFit(sw, sh, layer.width, layer.height);
+      rect = [layer.x + fit.offsetX, layer.y + fit.offsetY, fit.drawnW, fit.drawnH];
+    }
+
+    const settings = layer.chromaKey as NonNullable<RenderLayer['chromaKey']>;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+    const aPos = gl.getAttribLocation(program, 'a_pos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform2f(gl.getUniformLocation(program, 'u_res'), this.width, this.height);
+    gl.uniform4f(gl.getUniformLocation(program, 'u_rect'), rect[0], rect[1], rect[2], rect[3]);
+    gl.uniform1f(
+      gl.getUniformLocation(program, 'u_rot'),
+      ((layer.rotation ?? 0) * Math.PI) / 180,
+    );
+    gl.uniform4f(gl.getUniformLocation(program, 'u_cropUV'), u0, v0, u1, v1);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_mirror'), layer.mirror ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_alpha'), layer.opacity);
+    gl.uniform3f(
+      gl.getUniformLocation(program, 'u_keyColor'),
+      key.r / 255,
+      key.g / 255,
+      key.b / 255,
+    );
+    gl.uniform1f(gl.getUniformLocation(program, 'u_similarity'), settings.similarity);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_smoothness'), settings.smoothness);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_spill'), settings.spill);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  /** True when the chroma-key shader compiled (keyed layers key on GPU). */
+  hasChromaProgram(): boolean {
+    return this.chromaProgram !== null;
+  }
+
+  /**
    * Render one full frame into the current frame texture, then composite
    * it over the previous frame per the transition and present to canvas.
    */
@@ -528,7 +618,14 @@ export class WebGLCompositor {
       const tex =
         el instanceof HTMLVideoElement ? this.getVideoTexture(el) : this.getStaticTexture(el);
       if (!tex) continue;
-      this.drawLayerQuad(layer, tex);
+      // Green-screen key (Phase 3, item 14): keyed layers take the GPU
+      // chroma shader; when it is unavailable they draw unkeyed.
+      if (isChromaKeyEnabled(layer.chromaKey) && this.chromaProgram) {
+        const key = hexToRgb(layer.chromaKey?.keyColor ?? '#00ff00') ?? { r: 0, g: 255, b: 0 };
+        this.drawKeyedLayerQuad(layer, tex, key);
+      } else {
+        this.drawLayerQuad(layer, tex);
+      }
     }
 
     // Overlay pass: 2D text/overlays composited as one texture.
@@ -628,6 +725,7 @@ export class WebGLCompositor {
     if (this.gradientTexture) gl.deleteTexture(this.gradientTexture);
     gl.deleteProgram(this.layerProgram);
     gl.deleteProgram(this.compositeProgram);
+    if (this.chromaProgram) gl.deleteProgram(this.chromaProgram);
     if (ext) ext.loseContext();
   }
 }

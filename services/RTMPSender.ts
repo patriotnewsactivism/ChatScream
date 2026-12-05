@@ -1,6 +1,6 @@
 import { Destination, StreamConfig } from '../types';
 import { StreamingPipeline, StreamingMode, PipelineState } from './streamingPipeline';
-import { DestinationRouter, BroadcastStatus } from './destinationRouter';
+import { DestinationRouter, BroadcastStatus, RecordingEvent } from './destinationRouter';
 import { validateProgramStream } from './streaming/broadcastValidation';
 import { streamEnforcement, EnforcementResult } from './streamEnforcement';
 import type { PlanTier } from './stripe';
@@ -47,6 +47,7 @@ export class RTMPSender {
     config: RTMPSenderConfig,
     onStats?: (stats: { bitrate: number }) => void,
     onBroadcastStatus?: (status: BroadcastStatus) => void,
+    onRecordingEvent?: (event: RecordingEvent) => void,
   ) {
     this.statusUpdater = statusUpdater;
     this.config = config;
@@ -65,6 +66,7 @@ export class RTMPSender {
       },
       onStats,
       (status) => this.onBroadcastStatus?.(status),
+      onRecordingEvent,
     );
 
     console.log('⚙️ Enhanced RTMPSender initialized:', {
@@ -118,6 +120,19 @@ export class RTMPSender {
   /** Stage the encoder bitrate for the next broadcast start (pre-route). */
   public setEncoderBitrate(videoBitrateBps: number): void {
     this.router.setEncoderBitrate(videoBitrateBps);
+  }
+
+  /**
+   * Instant-replay clip from the relay's replay buffer (Assembly Bible
+   * Phase 3, item 13). Returns false when no broadcast socket is open.
+   */
+  public requestReplayClip(secondsBack = 0, durationSeconds = 30): boolean {
+    return this.router.requestReplayClip(secondsBack, durationSeconds);
+  }
+
+  /** Acknowledge crash-recovered recordings once they are registered. */
+  public acknowledgeRecovered(recordingIds: string[]): void {
+    this.router.acknowledgeRecovered(recordingIds);
   }
 
   /** Real broadcast health, derived from relay feedback (see DestinationRouter). */

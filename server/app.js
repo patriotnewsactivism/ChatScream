@@ -88,6 +88,11 @@ import {
 import { buildYouTubeDestinationRedirectTarget } from './youtubeDestinationOAuthCallback.js';
 import { resolveFrontendOAuthCallbackUrl } from './frontendOAuthRedirect.js';
 import {
+  createDirectorToken,
+  listDirectorTokens,
+  revokeDirectorTokens,
+} from './directorAuth.js';
+import {
   FACEBOOK_ACCOUNT_OAUTH_SCOPES,
   getFacebookAuthorizationEndpoint,
   getFacebookGraphBaseUrl,
@@ -293,6 +298,51 @@ app.use('/api/cloud-v2', requireAuth, commercialRouter);
 app.use('/api/ai-moderator', rateLimiter(60), requireAuth, aiModeratorRouter);
 app.use('/api/internal-studio/ingress', rateLimiter(60), internalStudioIngressRouter);
 app.use('/api/internal-studio/admin', rateLimiter(60), requireAuth, internalStudioAdminRouter);
+
+// ── Remote director tokens (Phase 3, item 14) ────────────────────────────
+// A token lets a second device drive production control for one room
+// over /ws/director/:roomId. Tokens are issued only to the authenticated
+// streamer, are random and unguessable, expire after 12 hours, and are
+// revoked here. The token value is returned exactly once, at issue time.
+app.post(
+  '/api/director/token',
+  rateLimiter(60),
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    if (!roomId) {
+      res.status(400).json({ message: 'roomId is required.' });
+      return;
+    }
+    const issued = createDirectorToken(req.auth.session.uid, roomId);
+    res.status(201).json(issued);
+  }),
+);
+
+app.get(
+  '/api/director/token',
+  rateLimiter(60),
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const roomId = typeof req.query?.roomId === 'string' ? req.query.roomId : '';
+    res.json({ tokens: roomId ? listDirectorTokens(req.auth.session.uid, roomId) : [] });
+  }),
+);
+
+app.delete(
+  '/api/director/token',
+  rateLimiter(60),
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    if (!roomId) {
+      res.status(400).json({ message: 'roomId is required.' });
+      return;
+    }
+    const revoked = revokeDirectorTokens(req.auth.session.uid, roomId);
+    res.json({ revoked });
+  }),
+);
 
 // ── Stripe billing (checkout / portal / ChatScream donations) ────────────
 // The billing router enforces requireAuth on the account routes itself;

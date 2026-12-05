@@ -229,4 +229,48 @@ describe('WebGLCompositor', () => {
       installed.restore();
     }
   });
+
+  it('compiles the chroma-key program and keys a green-screen layer on GPU', () => {
+    const { gl, calls } = createStubGL();
+    const installed = installFakeCanvasElements({ gl });
+    try {
+      const canvas = createFakeCanvas({ gl });
+      const compositor = new WebGLCompositor(canvas, 1280, 720);
+      expect(compositor.hasChromaProgram()).toBe(true);
+      const video = makeReadyVideo(640, 360);
+      const layers = [
+        {
+          id: 'cam',
+          kind: 'camera' as const,
+          element: video,
+          x: 0,
+          y: 0,
+          width: 1280,
+          height: 720,
+          zIndex: 0,
+          opacity: 1,
+          rotation: 0,
+          crop: null,
+          cover: true,
+          mirror: false,
+          chromaKey: {
+            enabled: true,
+            keyColor: '#00ff00',
+            similarity: 0.4,
+            smoothness: 0.08,
+            spill: 0.5,
+          },
+        },
+      ];
+      compositor.renderFrame(frameState(), { tickerX: 1280 }, layers, { transition: null });
+      // The keyed path sets the key-color uniform (uniform3f 0,1,0 = green).
+      expect(
+        calls.some((c) => c.method === 'uniform3f' && c.args[1] === 0 && c.args[2] === 1 && c.args[3] === 0),
+      ).toBe(true);
+      expect(calls.some((c) => c.method === 'drawArrays')).toBe(true);
+      compositor.destroy();
+    } finally {
+      installed.restore();
+    }
+  });
 });

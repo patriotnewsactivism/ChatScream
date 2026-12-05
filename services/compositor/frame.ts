@@ -10,6 +10,8 @@
 import type { BrandingSettings, LayoutMode, Scene, SceneSource } from '../../types';
 import type { ScreamAlert } from '../chatScreamer';
 import type { GraphicsState } from '../../components/GraphicsOverlay';
+import type { GraphicsEngineState, GraphicsRuntime } from '../graphics/types';
+import { createGraphicsRuntime } from '../graphics/render';
 
 export interface FrameMedia {
   /** Live element bound to the camera stream. */
@@ -33,8 +35,24 @@ export interface FrameState {
   activeScream: ScreamAlert | null | undefined;
   nowPlaying: string | null | undefined;
   graphics: GraphicsState | null | undefined;
+  /**
+   * Editable graphics engine state (Phase 3, item 12). When present, its
+   * visible items are drawn into the program output by `drawOverlays2D`
+   * after the legacy graphics, in z-order.
+   */
+  engineGraphics?: GraphicsEngineState | null;
   showWatermark: boolean;
   mirrorCamera: boolean;
+  /**
+   * Green-screen key for the live camera (Phase 3, item 14). Per-source
+   * SceneSource.chromaKey wins when a scene source carries its own.
+   */
+  chromaKey?: import('../compositor/chromaKey').ChromaKeySettings | null;
+  /**
+   * Render the independent 9:16 portrait composition (Phase 3, item 14:
+   * dual-format broadcasting) instead of the landscape layout.
+   */
+  portrait?: boolean;
   /** A legacy main video URL is active. */
   hasMediaUrl: boolean;
   /** A screen-share stream is active. */
@@ -50,14 +68,23 @@ export interface FrameState {
    * sources never call it.
    */
   resolveGuest?: (source: SceneSource) => HTMLVideoElement | null;
+  /**
+   * Live caption text burned into the program feed (Phase 3, item 14).
+   * Null/empty means no caption this frame.
+   */
+  caption?: string | null;
+  /** Graphics settings for the live caption (position, size, colors). */
+  captionGraphics?: import('../captionGraphics').CaptionGraphicsSettings | null;
 }
 
 /** Mutable render-owned state that persists across frames. */
 export interface OverlayRuntime {
   /** Horizontal scroll position of the news ticker, in px. */
   tickerX: number;
+  /** Per-item runtime for the graphics engine (ticker offsets, …). */
+  graphics: GraphicsRuntime;
 }
 
 export function createOverlayRuntime(outputWidth: number): OverlayRuntime {
-  return { tickerX: outputWidth };
+  return { tickerX: outputWidth, graphics: createGraphicsRuntime() };
 }

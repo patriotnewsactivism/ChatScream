@@ -54,6 +54,38 @@ export interface RouteOptions {
   rejoinSessionId?: string;
 }
 
+/** Recording/DVR events the relay sends over the ingest socket. */
+export type RecordingEvent =
+  | {
+      type: 'cloud_recordings_recovered';
+      recordings: Array<{
+        recordingId: string;
+        userId: string;
+        storageKey: string;
+        url: string;
+        sizeBytes: number;
+        durationSeconds: number;
+        startedAt: string;
+      }>;
+    }
+  | {
+      type: 'replay_clip_ready';
+      recordingId: string;
+      url: string;
+      storageKey: string;
+      sizeBytes: number;
+      durationSeconds: number;
+      registered: boolean;
+    }
+  | { type: 'replay_clip_error'; message: string }
+  | {
+      type: 'cloud_recording_saved';
+      recordingId: string;
+      sizeBytes: number;
+      durationSeconds: number;
+      format?: string;
+    };
+
 /** WebSocket send buffer (bytes) above which new media chunks are dropped
  *  instead of queueing unboundedly. */
 const WS_HIGH_WATERMARK = 8 * 1024 * 1024;
@@ -67,6 +99,7 @@ export class DestinationRouter {
   private onStatusUpdate: ((destId: string, status: DestinationStatus) => void) | null = null;
   private onStats: ((stats: { bitrate: number }) => void) | null = null;
   private onBroadcastStatus: ((status: BroadcastStatus) => void) | null = null;
+  private onRecordingEvent: ((event: RecordingEvent) => void) | null = null;
   private ws: WebSocket | null = null;
   private recorder: MediaRecorder | null = null;
   private reconnectTimer: number | null = null;
@@ -104,10 +137,31 @@ export class DestinationRouter {
     onStatusUpdate?: (destId: string, status: DestinationStatus) => void,
     onStats?: (stats: { bitrate: number }) => void,
     onBroadcastStatus?: (status: BroadcastStatus) => void,
+    onRecordingEvent?: (event: RecordingEvent) => void,
   ) {
     this.onStatusUpdate = onStatusUpdate || null;
     this.onStats = onStats || null;
     this.onBroadcastStatus = onBroadcastStatus || null;
+    this.onRecordingEvent = onRecordingEvent || null;
+  }
+
+  /**
+   * Ask the relay to cut an instant-replay clip from the replay buffer
+   * (Assembly Bible Phase 3, item 13). `secondsBack` is how far back
+   * from now the clip ends; `durationSeconds` is its length. The
+   * broadcast and the cloud archive keep running untouched. Returns
+   * false when no socket is open to send on.
+   */
+  public requestReplayClip(secondsBack = 0, durationSeconds = 30): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: 'create_clip', startSecondsAgo: secondsBack, durationSeconds }));
+    return true;
+  }
+
+  /** Tell the relay crash-recovered recordings were registered, so it can forget them. */
+  public acknowledgeRecovered(recordings: string[]): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'recovered_registered', recordingIds: recordings }));
   }
 
   private getRelayBase() {
@@ -340,6 +394,16 @@ export class DestinationRouter {
       console.warn(`[broadcast] Relay is dropping media (server backpressure): ${msg.droppedChunks ?? 0} chunks dropped`);
     } else if (msg.type === 'resumed') {
       console.log('[broadcast] Relay resumed the live feed from standby');
+    } else if (
+      msg.type === 'cloud_recordings_recovered' ||
+      msg.type === 'replay_clip_ready' ||
+      msg.type === 'replay_clip_error' ||
+      msg.type === 'cloud_recording_saved'
+    ) {
+      // Recording/DVR events (Assembly Bible Phase 3, item 13) — handed
+      // to the app, which registers recovered recordings and surfaces
+      // clip results. The broadcast path never touches these.
+      this.onRecordingEvent?.(msg as RecordingEvent);
     }
   }
 
