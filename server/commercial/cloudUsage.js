@@ -1,20 +1,17 @@
 import { getUserByUid, listUsers, putUser } from "../store.js";
+import { PLAN_TIERS } from "../../shared/planCatalog.js";
 
-export const PLAN_CLOUD_HOURS = Object.freeze({
-  free: 0,
-  pro: 2,
-  expert: 8,
-  enterprise: 20,
-  business: 40,
-});
+// Item 21: derived from shared/planCatalog.js (single source of truth)
+// so a pricing change never leaves a second copy to drift. Kept
+// exported: broadcastControl, broadcastRouter and router.js import them.
+const limitsByPlan = (key) =>
+  Object.freeze(
+    Object.fromEntries(PLAN_TIERS.map((tier) => [tier.id, tier.limits[key]])),
+  );
 
-export const PLAN_DESTINATION_LIMITS = Object.freeze({
-  free: 2,
-  pro: 3,
-  expert: 5,
-  enterprise: 8,
-  business: 10,
-});
+export const PLAN_CLOUD_HOURS = limitsByPlan("cloudHours");
+
+export const PLAN_DESTINATION_LIMITS = limitsByPlan("destinations");
 
 export const OVERAGE_RATES_CENTS_PER_HOUR = Object.freeze({
   upTo5: 199,

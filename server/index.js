@@ -11,6 +11,11 @@ import {
   stopAutomatedBroadcast,
 } from './commercial/broadcastControl.js';
 import { createHeartbeat } from './services/wsHeartbeat.js';
+import { installGlobalHandlers } from './services/sentry.js';
+
+// Item 26: capture uncaught exceptions / unhandled rejections server-side.
+// No-op unless SENTRY_DSN is set; never throws.
+installGlobalHandlers();
 import { warnVaultUnconfigured } from './services/credentialVault.js';
 import {
   closeIdentityStorage,

@@ -6,26 +6,22 @@
  * tooling import this module, so the numbers enforced at registration
  * time and the numbers used by retention pruning can never drift apart.
  *
+ * Item 21: the defaults are derived from shared/planCatalog.js (single
+ * source of truth). Legacy tiers keep their grandfathered quotas.
+ *
  * Env overrides:
  *   CLOUD_RECORDING_QUOTAS_GB       JSON, e.g. {"pro":50}
  *   CLOUD_RECORDING_RETENTION_DAYS  JSON, e.g. {"free":14}
  */
 
-const DEFAULT_QUOTAS_GB = {
-  free: 1,
-  pro: 25,
-  expert: 100,
-  enterprise: 250,
-  business: 500,
-};
+import { PLAN_TIERS } from '../../shared/planCatalog.js';
 
-const DEFAULT_RETENTION_DAYS = {
-  free: 30,
-  pro: 90,
-  expert: 180,
-  enterprise: 365,
-  business: 365,
-};
+const limitsByPlan = (key) =>
+  Object.fromEntries(PLAN_TIERS.map((tier) => [tier.id, tier.limits[key]]));
+
+const DEFAULT_QUOTAS_GB = limitsByPlan('storageGB');
+
+const DEFAULT_RETENTION_DAYS = limitsByPlan('retentionDays');
 
 const parseEnvMap = (name) => {
   try {
@@ -58,23 +54,33 @@ export const quotaBytesForPlan = (plan) => {
   return Math.max(0, gb) * 1024 * 1024 * 1024;
 };
 
-/** How many days a recording is kept before automatic retention deletes it. */
-export const retentionDaysForPlan = (plan) => {
-  const days = Number(RETENTION_DAYS_BY_PLAN[String(plan || 'free')] ?? DEFAULT_RETENTION_DAYS.free);
-  return Math.max(1, Math.floor(days));
+/**
+ * How many days a recording is kept before automatic retention deletes it.
+ * `userDays` is the account's own retention control (item 25, Privacy):
+ * it may only SHORTEN retention, never extend it past the plan default —
+ * longer retention is more storage, not less. Invalid values are ignored.
+ */
+export const retentionDaysForPlan = (plan, userDays) => {
+  const planDays = Number(
+    RETENTION_DAYS_BY_PLAN[String(plan || 'free')] ?? DEFAULT_RETENTION_DAYS.free,
+  );
+  const base = Math.max(1, Math.floor(planDays));
+  const requested = Number(userDays);
+  if (!Number.isFinite(requested) || requested < 1) return base;
+  return Math.min(base, Math.floor(requested));
 };
 
 /** ISO timestamp at which a recording created at `createdAt` expires. */
-export const recordingExpiresAt = (createdAt, plan) => {
+export const recordingExpiresAt = (createdAt, plan, userDays) => {
   const created = new Date(createdAt);
   if (Number.isNaN(created.getTime())) return null;
   return new Date(
-    created.getTime() + retentionDaysForPlan(plan) * 24 * 60 * 60 * 1000,
+    created.getTime() + retentionDaysForPlan(plan, userDays) * 24 * 60 * 60 * 1000,
   ).toISOString();
 };
 
-export const isRecordingExpired = (recording, plan, now = new Date()) => {
-  const expiresAt = recordingExpiresAt(recording?.createdAt, plan);
+export const isRecordingExpired = (recording, plan, now = new Date(), userDays) => {
+  const expiresAt = recordingExpiresAt(recording?.createdAt, plan, userDays);
   if (!expiresAt) return false;
   return new Date(expiresAt).getTime() <= new Date(now).getTime();
 };
@@ -84,12 +90,12 @@ export const isRecordingExpired = (recording, plan, now = new Date()) => {
  * policy. Pure: the caller decides what to do with `removed` (delete the
  * record, and hand the storage keys to a storage cleanup pass).
  */
-export const pruneExpiredRecordings = (recordings, plan, now = new Date()) => {
+export const pruneExpiredRecordings = (recordings, plan, now = new Date(), userDays) => {
   const list = Array.isArray(recordings) ? recordings : [];
   const kept = [];
   const removed = [];
   for (const item of list) {
-    if (item && typeof item === 'object' && isRecordingExpired(item, plan, now)) {
+    if (item && typeof item === 'object' && isRecordingExpired(item, plan, now, userDays)) {
       removed.push(item);
     } else if (item && typeof item === 'object') {
       kept.push(item);
@@ -99,7 +105,7 @@ export const pruneExpiredRecordings = (recordings, plan, now = new Date()) => {
 };
 
 /** Quota/usage summary for a plan, shared by the recordings API. */
-export const storageSummary = (recordings, plan) => {
+export const storageSummary = (recordings, plan, userDays) => {
   const list = Array.isArray(recordings) ? recordings : [];
   const quotaBytes = quotaBytesForPlan(plan);
   const usedBytes = list.reduce((sum, item) => sum + Math.max(0, Number(item?.sizeBytes) || 0), 0);
@@ -109,6 +115,6 @@ export const storageSummary = (recordings, plan) => {
     usedBytes,
     remainingBytes: Math.max(0, quotaBytes - usedBytes),
     cloudRecordingAllowed: quotaBytes > usedBytes,
-    retentionDays: retentionDaysForPlan(plan),
+    retentionDays: retentionDaysForPlan(plan, userDays),
   };
 };

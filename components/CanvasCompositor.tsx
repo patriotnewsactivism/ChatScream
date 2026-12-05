@@ -36,6 +36,16 @@ export interface GuestVideoInput {
   displayName?: string;
 }
 
+/** One connected virtual anchor (Phase 6, item 23). Same shape as a
+ * guest camera: the compositor binds the avatar's feed to a persistent
+ * video element and a scene source of type `avatar` (deviceId
+ * `avatar:<personaId>`) draws it. */
+export interface AvatarVideoInput {
+  id: string;
+  stream: MediaStream;
+  displayName?: string;
+}
+
 interface CanvasCompositorProps {
   layout: LayoutMode;
   cameraStream: MediaStream | null;
@@ -43,6 +53,9 @@ interface CanvasCompositorProps {
   /** Connected guest cameras (Phase 2, item 9) — each becomes a drawable
    * element so a scene source of type 'guest' can show it. */
   guestStreams?: GuestVideoInput[];
+  /** Connected virtual anchors (Phase 6, item 23) — each becomes a
+   * drawable element so a scene source of type 'avatar' can show it. */
+  avatarStreams?: AvatarVideoInput[];
   activeMediaUrl: string | null; // Overlay Image (legacy/compat)
   activeVideoUrl: string | null; // Main Video File (legacy/compat)
   backgroundUrl: string | null; // Custom Template Background
@@ -107,6 +120,7 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     cameraStream,
     screenStream,
     guestStreams = [],
+    avatarStreams = [],
     activeMediaUrl,
     activeVideoUrl,
     backgroundUrl,
@@ -137,6 +151,9 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
    * guest id. Elements are created once per guest and never recreated by
    * scene switches — the same rule as the camera/screen elements above. */
   const guestVideoRefs = useRef(new Map<string, HTMLVideoElement>());
+  /** One persistent <video> sink per connected virtual anchor, keyed by
+   * persona id (Phase 6, item 23). Same lifetime rule as guests. */
+  const avatarVideoRefs = useRef(new Map<string, HTMLVideoElement>());
   const lastSceneIdRef = useRef<string | null>(null);
   const propsRef = useRef(props);
 
@@ -255,6 +272,34 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     }
   }, [guestStreams]);
 
+  // Virtual anchors: same binding as guest cameras, keyed by persona id.
+  // An avatar whose provider is unconfigured has no stream and simply
+  // never appears here — its scene source draws nothing that frame.
+  useEffect(() => {
+    const elements = avatarVideoRefs.current;
+    const liveIds = new Set(avatarStreams.map((a) => a.id));
+    for (const [id, el] of [...elements.entries()]) {
+      if (!liveIds.has(id)) {
+        el.srcObject = null;
+        elements.delete(id);
+      }
+    }
+    for (const avatar of avatarStreams) {
+      let el = elements.get(avatar.id);
+      if (!el) {
+        el = document.createElement('video');
+        el.autoplay = true;
+        el.muted = true;
+        el.playsInline = true;
+        elements.set(avatar.id, el);
+      }
+      if (el.srcObject !== avatar.stream) {
+        el.srcObject = avatar.stream;
+        el.play().catch((e) => console.debug('Avatar play suppressed', e));
+      }
+    }
+  }, [avatarStreams]);
+
   useEffect(() => {
     const vid = mediaVideoRef.current;
     if (activeVideoUrl) {
@@ -328,6 +373,12 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
       resolveVideo: (url) => cache.getVideo(url),
       resolveGuest: (source) => {
         const deviceId = source.deviceId ?? '';
+        // Avatar sources resolve from the avatar elements (`avatar:<id>`);
+        // guest sources resolve from the guest elements (`guest:<id>`).
+        // The layers engine calls this resolver for both types.
+        if (deviceId.startsWith('avatar:')) {
+          return avatarVideoRefs.current.get(deviceId.slice('avatar:'.length)) ?? null;
+        }
         const guestId = deviceId.startsWith('guest:') ? deviceId.slice('guest:'.length) : deviceId;
         return guestVideoRefs.current.get(guestId) ?? null;
       },
@@ -346,6 +397,7 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     backgroundUrl,
     screenStream,
     guestStreams,
+    avatarStreams,
     props.showWatermark,
     chromaKey,
     portrait,

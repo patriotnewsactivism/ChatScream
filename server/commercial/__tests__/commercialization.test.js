@@ -80,7 +80,10 @@ describe('profit-safe plan enforcement', () => {
   });
 
   it('matches approved destination ceilings', () => {
-    expect(destinationsForPlan('free')).toBe(2);
+    expect(destinationsForPlan('free')).toBe(1);
+    expect(destinationsForPlan('creator')).toBe(3);
+    expect(destinationsForPlan('professional')).toBe(5);
+    expect(destinationsForPlan('broadcast')).toBe(8);
     expect(destinationsForPlan('pro')).toBe(3);
     expect(destinationsForPlan('expert')).toBe(5);
     expect(destinationsForPlan('enterprise')).toBe(8);

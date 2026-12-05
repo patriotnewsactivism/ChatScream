@@ -200,3 +200,209 @@ then start a cloud broadcast from a project and confirm the worker job reaches
   (required — no client is connected at fire time). The schedule file is
   0600 in a 0700 directory, the same trust boundary as
   `server/data/runtime.json`.
+
+## Item 25 — UX completion + backend administration (Phase 7)
+
+New pages: `/account` (password recovery, sessions, MFA), `/subscription`
+(plan, quotas, invoices, cancel), `/team` (owner/producer/director/guest),
+`/support` (diagnostics + support requests), `/privacy` (data export,
+retention, account deletion), `/docs` (tutorials, troubleshooting, keyboard
+shortcuts, developer API). The studio onboarding tour is mounted in the
+studio and replayable from the dashboard. `App.tsx` was split into
+`components/studio/*` (header, stage, workspace, tabs, modals) with no
+behavior change. All of it runs on the existing Hermes API process
+(`server/item25.js`, mounted at `/api`); no new Cloud Run/AWS/GCP paths.
+
+Honest limits / deviations:
+
+- MFA is TOTP setup/verify/disable only. The login endpoint does **not**
+  yet challenge for a code, so enabling MFA does not gate sign-in. Wiring
+  the challenge into `POST /api/auth/login` is still owed; the Account
+  page says this plainly.
+- Team invites only work for people who already have an account; there is
+  no invite-email provider, so inviting an unknown email returns an error
+  explaining that instead of pretending an invite was sent.
+- Sessions live 1 hour and carry no device metadata, so the session list
+  shows a token preview + expiry, not a device name.
+- Localization is scaffolding: English is the only complete locale and the
+  only one the switcher offers. No machine-translated copy ships as a
+  locale.
+- Support requests persist to `server/data/support-requests.json` on
+  Hermes (same trust boundary as other `server/data` files).
+- Recording retention override can only shorten retention below the plan
+  default, never extend it; enforced at prune time in
+  `api/recordings.js` via `server/services/recordingPolicy.js`.
+- Password-recovery and MFA flows are unit/integration tested in-process
+  but untested against a live mail provider; no real multi-user team has
+  been exercised live.
+## Subscription pricing (Assembly Bible Phase 5, item 21)
+
+Single source of truth: `shared/planCatalog.js` (plain ESM JS, imported
+by the Node server and the Vite client). The pricing page (`/pricing`),
+the landing-page pricing section, checkout, the webhook and the quota
+endpoint all read it; tier copy is not duplicated anywhere.
+
+Purchasable tiers (PROPOSED launch prices — not a validated
+profitability forecast): Free $0, Creator $9.99, Professional $19.99,
+Broadcast $39.99. Cloud hours and storage are finite on every tier;
+nothing promises unlimited cloud resources. Allowances reuse the only
+cost-grounded numbers in the repo (the PRICING_MIGRATION_NOTES.md
+ladder: 3/5/8 destinations, 2/8/20 cloud hours, 25/100/250 GB storage).
+
+### Spec deviations — read before merging
+
+- The item 21 board spec's four tiers REPLACE the previously approved
+  five-tier catalog (Free/Starter $19/Creator $39/Pro $79/Business $149
+  in PRICING_MIGRATION_NOTES.md). The old tiers are kept as
+  grandfathered, non-purchasable entries in the catalog so existing
+  subscribers keep their exact entitlements and the webhook keeps
+  resolving their price IDs — but new signups can no longer buy them.
+  If Matthew wants the $19/$39/$79/$149 ladder to stay on sale, this
+  item must be reworked, not just reverted.
+- Free drops from 2 simultaneous destinations (previous code) to 1
+  (spec: "Single destination"). Existing free users lose a destination
+  when this ships — confirm that is intended before merging.
+- The legacy $39 tier and the new $9.99 tier are both called "Creator".
+  Legacy entries are labelled "Creator (legacy)" etc. in the catalog so
+  a dashboard never shows two different plans under one name.
+- No Stripe price IDs exist yet for the new tiers. Create the products
+  in the existing Stripe account (create nothing new on Stripe) and set
+  `STRIPE_PRICE_CREATOR_999`, `STRIPE_PRICE_PROFESSIONAL`,
+  `STRIPE_PRICE_BROADCAST` (server) plus the `VITE_STRIPE_*` mirrors
+  (client). Until then the pricing page shows "Not on sale yet" and
+  checkout refuses the tier with 400. No live Stripe proof exists for
+  this item: no real price IDs, no live checkout, no live webhook
+  delivery for the new tiers.
+- Overages: there is no overage billing yet (PRICING_MIGRATION_NOTES.md
+  already lists it as follow-up work). Hitting the included cloud-hour
+  allowance blocks further cloud use with an upgrade prompt.
+
+### Enforcement notes
+
+- Server-side checks live in `server/services/planLimits.js`
+  (`checkLimit`, `requireLimit`, `requireFeature`, `planLimitError`
+  with code `UPGRADE_REQUIRED`, HTTP 402). Wired call sites: the RTMP
+  relay (destinations, via the catalog), the cloud-hours ledger
+  (`server/commercial/cloudUsage.js`), DVR quotas/retention
+  (`server/services/recordingPolicy.js`), and the cloud-streaming
+  status endpoint (`server/app.js`).
+- Saved scenes, remote cameras and team seats have server check
+  functions but no server route persists them yet (scenes live in the
+  client; guest invites are stateless HMAC tokens), so there is no
+  server-side counter to enforce against. The quota endpoint
+  (`GET /api/billing/usage`) reports those counts from client-supplied
+  query params as display data only. When a server scene/team route
+  lands, it must call `requireLimit` before writing.
+- `GET /api/billing/plans` (public) returns the purchasable catalog
+  with server-resolved `checkoutReady`; `GET /api/billing/usage`
+  (authed) returns the quota snapshot the dashboard renders (item 25
+  owns the quota display UI).
+- Hermes only. No Cloud Run / AWS / GCP paths were added or changed
+  by this item.
+## AI broadcast producer (Assembly Bible Phase 6, item 22)
+
+> Deviation from the split architecture above, recorded here deliberately:
+> the AI producer is client-side only and Hermes-only. It makes no Cloud
+> Run, AWS, or Vercel calls and wires no live LLM provider. The heuristic
+> detectors run locally in the browser; model suggestions and translation
+> go through the provider seam (`services/aiProducer/providers.ts`),
+> which ships with only two providers: `none` (default — model features
+> report disabled, heuristics keep working) and `mock` (deterministic,
+> offline, for tests and development). A real provider must be added
+> server-side (keys never in a client bundle; see `server/ai.js` and
+> `services/aiClient.ts` for the existing server-side AI routes) — that
+> wiring is live work still owed, as is the App.tsx integration of
+> `useAIProducer` + `AIProducerPanel` (the hook and panel are built and
+> tested; the coordinator places them in the studio UI).
+
+Safety properties, enforced in `services/aiProducer/engine.ts` and
+covered by tests: every AI action is declared in the registry with a
+permission scope and a sensitivity flag; sensitive (on-air) actions never
+execute automatically and need a manual approval of that specific queued
+item every time; an approval is one-shot and expires after 5 minutes;
+non-sensitive actions auto-execute only when the capability holds the
+`act` permission and has auto-execute on. Co-host feeds are proposed
+only when authorised; the avatar feed itself is item 23's work, which
+registers into `services/aiProducer/coHost.ts`.
+## Virtual anchors / AI avatars (Assembly Bible Phase 6, item 23)
+
+> Hermes-only, as above: no Cloud Run / AWS / GCP path is added or used
+> for avatars. Anam and LiveKit are external media services reached
+> from the Hermes API server-side (session/token minting), never from a
+> public-cloud worker, and no provider credentials ever enter the client
+> bundle.
+
+What shipped: a generic `avatar` source type in the registry
+(`avatar:<personaId>`, deterministic like `guest:<guestId>`), a provider
+adapter interface with a mock provider and an Anam stub, built-in
+personas Hank Vance and Marcus Cole, virtual-studio layouts (solo / duo /
+interview / grid), script feed into the teleprompter, per-avatar mixer
+channels (`avatar:<personaId>`), and `AvatarStudioPanel`. Avatar sources
+flow through the compositor like guest cameras and degrade to nothing
+(rather than a dead frame) when their feed is absent.
+
+Deviations / still owed (honest, not hidden):
+
+- No live Anam feed: the Anam adapter mints a session token only once a
+  server-side endpoint exists (`ANAM_SESSION_ENDPOINT`, see
+  `.env.example`); no such route exists yet, so Anam reports
+  not-configured and the studio runs the mock feed. The Anam API key
+  stays server-side; there is no client-side key handling at all.
+- No LiveKit media attach: there is no `livekit-client` dependency and
+  no room-token endpoint. `validateLiveKitFeedDescriptor` fails closed
+  on a bad descriptor; a real LiveKit adapter is owed work.
+- No TURN provisioned (pre-existing, item 9): WebRTC avatar feeds share
+  the guest-camera STUN-only fallback until TURN is configured.
+- App.tsx wiring is owed to the integrator: `AvatarStudioPanel` is built
+  and tested, and `CanvasCompositor` (`avatarStreams` prop) plus
+  `useAudioPipeline` (`avatarStreams`, `setAvatarVolume/Muted/Solo`)
+  already accept avatar feeds — but no avatar state or panel mount
+  exists in App.tsx yet, so no avatar is on air from this change alone.
+- No real avatar has been on air: the mock feed is a canvas placeholder
+  in a browser and a connected-but-mediatess session in tests.
+
+## Journalism workspace (Assembly Bible Phase 6, item 24)
+
+Hermes-only. The journalism package adds no cloud provider paths: source
+documents, the unedited archive, redacted exports and research notes all
+live on the Hermes host disk, under `server/data/`:
+
+- `server/data/journalism-docs/<caseId>/` — uploaded source documents
+  (never served from the public `/uploads` static mount; owner-only via
+  `GET /api/journalism/cases/:id/documents/:docId/content`).
+- `server/data/journalism-archive/<recordingId>/` — preserved originals
+  (read-only `original.<ext>` + `manifest.json` with the SHA-256 hash).
+- `server/data/journalism-exports/` — clips and redacted exports (new
+  files; the preserved original is never modified).
+- `server/data/runtime.json` → `journalism` — cases, documents,
+  highlights, markers, timeline events, transcript chunks, protected
+  notes and redaction records. Local-first, the same pattern as the
+  media library / schedules / scenes: Postgres holds identity only.
+
+API: `/api/journalism/*` behind `requireAuth` (mounted in
+`server/app.js`). Redaction requires ffmpeg on PATH (the Hermes host
+already runs FFmpeg for the RTMP relay); when ffmpeg is missing the
+redact endpoint returns 501 rather than shipping an unredacted file.
+Every redaction writes an `journalism.redaction` audit entry (actor,
+recording, region labels, timestamp) to the item 18 audit log.
+
+### Deviations / limits (honest record)
+
+- No Drizzle/Postgres tables were added for journalism records: the
+  codebase persists only identity in Postgres; everything else
+  (media, schedules, scenes) is runtime.json. Adding unread tables
+  would be dead code. If journalism data must survive a host-disk
+  loss, back up `server/data/` — same as the media library today.
+- PDF source documents are stored and viewable but cannot be
+  highlighted: the codebase has no PDF text extractor. Highlighting
+  is text-document only; the UI says so.
+- Transcripts come from live captions only (item 13's limitation
+  stands): there is no background retention sweep and no speech
+  recognition over archived recordings.
+- Redacted exports are MP4/H.264/AAC via ffmpeg drawbox; the visual
+  region editor works in fractional frame coordinates, not on a live
+  video preview.
+- No live end-to-end proof: no real document set, no real recording
+  file and no live broadcast were exercised against this package in
+  the build environment. The flows are covered by unit + router
+  tests with a fake ffmpeg runner.

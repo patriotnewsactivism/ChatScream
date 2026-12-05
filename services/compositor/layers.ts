@@ -156,6 +156,16 @@ function sourceToLayer(
       if (!element) return null;
       return { ...base, kind: 'camera', element, cover: true };
     }
+    case 'avatar': {
+      // A virtual anchor draws exactly like a guest camera: cover-fit,
+      // live element resolved from `avatar:<personaId>`. No element
+      // (avatar not connected / provider unconfigured) means no layer
+      // for this frame — the scene degrades to the remaining sources
+      // instead of drawing a dead frame.
+      const element = inputs.resolveGuest?.(source) ?? null;
+      if (!element) return null;
+      return { ...base, kind: 'camera', element, cover: true };
+    }
     default:
       // audio / browser sources have no canvas drawable yet.
       return null;

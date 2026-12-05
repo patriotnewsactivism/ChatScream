@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import AuthStatusBanner from '../components/AuthStatusBanner';
-import { PRICING_PLANS, formatPrice } from '../services/stripe';
+import { getPurchasablePlans, formatPrice } from '../services/stripe';
 import {
   Play,
   Radio,
@@ -484,8 +484,8 @@ const LandingPage: React.FC = () => {
           </div>
 
           <div className="mt-12 grid gap-6 md:grid-cols-2 lg:grid-cols-4">
-            {PRICING_PLANS.map((plan) => {
-              const featured = plan.id === 'pro';
+            {getPurchasablePlans().map((plan) => {
+              const featured = plan.popular === true;
               return (
                 <div
                   key={plan.id}
@@ -517,7 +517,7 @@ const LandingPage: React.FC = () => {
                     ))}
                   </ul>
                   <Link
-                    to={user ? '/studio' : `/signup${referralCode ? `?ref=${referralCode}` : ''}`}
+                    to={user ? '/pricing' : `/signup${referralCode ? `?ref=${referralCode}` : ''}`}
                     className={`mt-6 text-center px-4 py-2.5 rounded-xl font-bold text-sm transition-colors ${
                       featured
                         ? 'bg-brand-500 hover:bg-brand-600'

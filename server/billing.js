@@ -5,6 +5,9 @@
  *   POST /api/billing/create-checkout  — paid plan upgrade (subscription)
  *   POST /api/billing/portal          — Stripe customer portal session
  *   POST /api/billing/chatscream      — one-time viewer donation (payment)
+ * plus the item 21 plan catalog / quota endpoints:
+ *   GET  /api/billing/plans           — purchasable tiers + checkout readiness
+ *   GET  /api/billing/usage           — plan quota / usage snapshot
  * plus the Chat Screamer monetization routes (item 20):
  *   POST /api/billing/connect/onboard     — create a Connect Express
  *     account + hosted onboarding link for the creator
@@ -27,6 +30,15 @@
 import express from 'express';
 import { LIVE_PRICE_TO_PLAN } from './webhooks/stripe.js';
 import {
+  getPurchasablePlans,
+  getPlan,
+  normalizePlanId,
+  isPlaceholderPriceId,
+  quotaSummary,
+  resolvePriceId,
+} from '../shared/planCatalog.js';
+import { checkLimit } from './services/planLimits.js';
+import {
   getStripeClient as getStripe,
   buildScreamCheckoutParams,
   createConnectAccount,
@@ -39,6 +51,41 @@ import { getSharedScreamLedger } from './screamLedger.js';
 
 const MIN_SCREAM_CENTS = 500; // $5 minimum, enforced client-side too
 const MAX_SCREAM_CENTS = 50000; // $500 cap per donation
+
+/**
+ * Item 21: the accepted Stripe price -> plan map. Legacy live price IDs
+ * (LIVE_PRICE_TO_PLAN, grandfathered subscribers) plus the item 21
+ * tiers' price IDs from the server environment. Placeholders are never
+ * in the map: an unconfigured tier cannot be bought, and checkout
+ * answers 400 "unknown price" for it. Exported for tests.
+ */
+export const buildPriceToPlanMap = (env = process.env) => {
+  const map = { ...LIVE_PRICE_TO_PLAN };
+  for (const tier of getPurchasablePlans()) {
+    if (!tier.serverPriceIdEnv) continue;
+    const priceId = String(env?.[tier.serverPriceIdEnv] || '').trim();
+    if (priceId && !isPlaceholderPriceId(priceId)) map[priceId] = tier.id;
+  }
+  return Object.freeze(map);
+};
+
+/** Client-reported usage counts from query params: ints >= 0, else null (untracked). */
+const queryCount = (req, name) => {
+  const raw = req.query?.[name];
+  if (raw === undefined || raw === '') return null;
+  const value = Math.floor(Number(raw));
+  return Number.isFinite(value) && value >= 0 ? value : null;
+};
+
+/** Lazily resolve the cloud-hours ledger (server/store.js) without a hard import cycle. */
+const defaultGetCloudUsage = async (uid) => {
+  try {
+    const { getCloudUsage } = await import('./store.js');
+    return getCloudUsage(uid) || {};
+  } catch {
+    return {};
+  }
+};
 
 // Default onboarding return/refresh URLs when the client does not supply
 // its own. APP_BASE_URL is the public app origin (see .env.example).
@@ -59,8 +106,91 @@ const cleanText = (value, maxLength) =>
     .trim()
     .slice(0, maxLength);
 
-export const createBillingRouter = ({ getUserByUid, putUser, requireAuth }) => {
+export const createBillingRouter = ({
+  getUserByUid,
+  putUser,
+  requireAuth,
+  getCloudUsage: getCloudUsageDep,
+}) => {
   const router = express.Router();
+  const getCloudUsage = getCloudUsageDep
+    ? async (uid) => getCloudUsageDep(uid) || {}
+    : defaultGetCloudUsage;
+
+  // ── Public plan catalog (item 21) ────────────────────────────────────
+  // The pricing page reads this instead of hardcoding tier copy. The
+  // server resolves Stripe price IDs from ITS environment (the one
+  // checkout actually checks), so `checkoutReady` is authoritative:
+  // false until the price exists in Stripe. No auth: the landing page
+  // shows pricing to signed-out visitors too.
+  router.get('/plans', (req, res) => {
+    const plans = getPurchasablePlans().map((tier) => {
+      const priceId = resolvePriceId(tier.id, process.env);
+      return {
+        id: tier.id,
+        name: tier.name,
+        description: tier.description,
+        price: tier.price,
+        priceCents: tier.priceCents,
+        interval: tier.interval,
+        popular: tier.popular === true,
+        features: [...tier.features],
+        limits: { ...tier.limits },
+        flags: { ...tier.flags },
+        stripePriceId: priceId,
+        checkoutReady: Boolean(priceId),
+      };
+    });
+    return res.json({ plans, currency: 'USD' });
+  });
+
+  // ── Quota / usage summary (item 21) ──────────────────────────────────
+  // Consumed by the dashboard (item 25 owns the quota display UI). Cloud
+  // hours come from the server ledger, so they cannot be faked by the
+  // client. Saved scenes / remote cameras / team seats / destinations /
+  // storage have no server-side counter yet — the dashboard passes its
+  // client-known counts as query params (?destinations=2&savedScenes=3)
+  // and they are reported as display data only; hard enforcement for
+  // those features lives at the server call sites (relay destinations,
+  // cloud-hours ledger, DVR registration), not here.
+  router.get('/usage', requireAuth, async (req, res) => {
+    const uid = req.auth?.profile?.uid;
+    if (!uid) return res.status(401).json({ message: 'Missing authorization token.' });
+    const record = await getUserByUid(uid);
+    if (!record) return res.status(401).json({ message: 'User not found.' });
+
+    const planId = normalizePlanId(record.profile?.subscription?.plan);
+    const plan = getPlan(planId);
+    const usage = await getCloudUsage(uid);
+    const cloudHoursUsed = Math.max(0, Number(usage.cloudHoursUsed) || 0);
+
+    const summary = quotaSummary(planId, {
+      destinations: queryCount(req, 'destinations'),
+      savedScenes: queryCount(req, 'savedScenes'),
+      remoteCameras: queryCount(req, 'remoteCameras'),
+      teamSeats: queryCount(req, 'teamSeats'),
+      cloudHours: cloudHoursUsed,
+      storageGB: queryCount(req, 'storageUsedGB'),
+      chatScreams: queryCount(req, 'chatScreamsUsed'),
+      concurrentSessions: queryCount(req, 'concurrentSessions'),
+    });
+
+    const cloudCheck = checkLimit(planId, 'cloudHours', cloudHoursUsed);
+    return res.json({
+      ...summary,
+      subscription: {
+        status: record.profile?.subscription?.status || 'active',
+        currentPeriodEnd: record.profile?.subscription?.currentPeriodEnd || null,
+      },
+      cloudHours: {
+        used: cloudHoursUsed,
+        included: plan.limits.cloudHours,
+        remaining: cloudCheck.remaining,
+        message: cloudCheck.message,
+      },
+      periodResetAt: usage.cloudHoursResetAt || null,
+    });
+  });
 
   // ── Paid plan upgrade ──────────────────────────────────────────────
   // Body: { priceId, userId, userEmail, successUrl, cancelUrl, referralCode }
@@ -78,7 +208,12 @@ export const createBillingRouter = ({ getUserByUid, putUser, requireAuth }) => {
     if (!uid) return res.status(401).json({ message: 'Missing authorization token.' });
 
     const priceId = String(req.body?.priceId || '').trim();
-    if (!LIVE_PRICE_TO_PLAN[priceId]) {
+    if (isPlaceholderPriceId(priceId)) {
+      return res.status(400).json({
+        message: 'This plan is not on sale yet — its Stripe price has not been configured.',
+      });
+    }
+    if (!buildPriceToPlanMap()[priceId]) {
       return res.status(400).json({ message: 'Unknown price. Choose a plan from the pricing page.' });
     }
     if (req.body?.userId && String(req.body.userId) !== uid) {

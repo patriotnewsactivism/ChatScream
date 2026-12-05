@@ -10,7 +10,10 @@ import { createAuditLog, redactForAudit } from '../services/auditLog.js';
 
 describe('planLimits (server-side enforcement)', () => {
   it('mirrors the client pricing table', () => {
-    expect(maxDestinationsForPlan('free')).toBe(2);
+    expect(maxDestinationsForPlan('free')).toBe(1);
+    expect(maxDestinationsForPlan('creator')).toBe(3);
+    expect(maxDestinationsForPlan('professional')).toBe(5);
+    expect(maxDestinationsForPlan('broadcast')).toBe(8);
     expect(maxDestinationsForPlan('pro')).toBe(3);
     expect(maxDestinationsForPlan('expert')).toBe(5);
     expect(maxDestinationsForPlan('enterprise')).toBe(8);
@@ -18,9 +21,9 @@ describe('planLimits (server-side enforcement)', () => {
   });
 
   it('falls back to the free tier for unknown plans', () => {
-    expect(maxDestinationsForPlan('starter')).toBe(2);
-    expect(maxDestinationsForPlan(undefined)).toBe(2);
-    expect(maxDestinationsForPlan('')).toBe(2);
+    expect(maxDestinationsForPlan('starter')).toBe(1);
+    expect(maxDestinationsForPlan(undefined)).toBe(1);
+    expect(maxDestinationsForPlan('')).toBe(1);
   });
 
   it('splits a destination list at the plan cap, preserving order', () => {

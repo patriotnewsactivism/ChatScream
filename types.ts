@@ -73,7 +73,7 @@ export interface MediaAsset {
 export interface SceneSource {
   id: string;
   assetId?: string;
-  type: 'camera' | 'screen' | 'image' | 'video' | 'text' | 'audio' | 'browser' | 'guest';
+  type: 'camera' | 'screen' | 'image' | 'video' | 'text' | 'audio' | 'browser' | 'guest' | 'avatar';
   url?: string;
   /** Display name shown in the source list. Defaults to the type when unset. */
   name?: string;
@@ -93,6 +93,13 @@ export interface SceneSource {
   /** Per-source audio level, 0 to 1. Only meaningful for audio/video/screen. */
   volume?: number;
   isMuted?: boolean;
+  /**
+   * Virtual-anchor config (Phase 6, item 23). Present only on `avatar`
+   * sources: which persona this source shows, how its feed arrives, and
+   * its per-source audio. The live feed itself is resolved by the
+   * compositor from the source's deviceId (`avatar:<personaId>`).
+   */
+  avatar?: AvatarSourceConfig;
   /** Clockwise rotation in degrees. */
   rotation?: number;
   /** Crop insets in source pixels. */
@@ -141,7 +148,67 @@ export type SourceKind =
   | 'video'
   | 'audio'
   | 'browser'
-  | 'guest';
+  | 'guest'
+  | 'avatar';
+
+/**
+ * Virtual anchors / AI avatars (Phase 6, item 23). An avatar source is a
+ * first-class scene source: a named persona with a remote media feed
+ * (WebRTC peer, LiveKit-compatible room, or a mock feed in tests / when
+ * no provider is configured) and its own audio config. The feed itself
+ * is a live MediaStream attached to the registry under
+ * `avatar:<personaId>` — the compositor draws it like a guest camera and
+ * the audio pipeline mixes it on its own `avatar:<personaId>` channel.
+ */
+
+/** How an avatar's media feed reaches the studio. */
+export type AvatarFeedTransport = 'webrtc' | 'livekit' | 'mock';
+
+/** Avatar providers the studio knows how to talk to. */
+export type AvatarProviderId = 'mock' | 'anam' | 'webrtc' | 'livekit';
+
+/** A named virtual anchor the director can put on air. */
+export interface AvatarPersona {
+  /** Stable id, e.g. `marcus-cole`. Registry id is `avatar:<id>`. */
+  id: string;
+  /** Display name, e.g. `Marcus Cole`. */
+  name: string;
+  /** On-air title, e.g. `Lead Anchor, We The People News`. */
+  title?: string;
+  /** One-line description shown in the picker. */
+  description?: string;
+  /** Which provider renders this persona. */
+  provider: AvatarProviderId;
+  /** Provider-side avatar/persona id, when the provider needs one. */
+  avatarId?: string;
+  /** Provider-side voice id, when the provider needs one. */
+  voiceId?: string;
+  /** Accent colour for the persona chip / placeholder frame. */
+  color?: string;
+}
+
+/** Per-avatar audio: the fader/mute/solo the mixer applies to the
+ * avatar's own channel (`avatar:<personaId>`). Volumes are 0..1. */
+export interface AvatarAudioConfig {
+  volume: number;
+  isMuted: boolean;
+  solo?: boolean;
+}
+
+/** Everything a scene source / registry entry needs to know about an
+ * avatar, minus the live MediaStream (in-memory only, never persisted). */
+export interface AvatarSourceConfig {
+  personaId: string;
+  provider: AvatarProviderId;
+  transport: AvatarFeedTransport;
+  /** Remote feed URL / room URL, when the transport needs one. */
+  feedUrl?: string;
+  /** LiveKit room name, when transport is `livekit`. */
+  roomName?: string;
+  /** Provider-side avatar id, when the provider needs one. */
+  avatarId?: string;
+  audio: AvatarAudioConfig;
+}
 
 export interface SourceRegistryEntry {
   id: string;
@@ -153,6 +220,8 @@ export interface SourceRegistryEntry {
   url?: string;
   volume?: number;
   isMuted?: boolean;
+  /** Avatar config; present only on `avatar` entries. */
+  avatar?: AvatarSourceConfig;
   createdAt: string;
   updatedAt: string;
 }
