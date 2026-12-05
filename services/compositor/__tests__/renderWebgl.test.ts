@@ -131,6 +131,41 @@ describe('WebGLCompositor', () => {
     }
   });
 
+  it('keeps WebGL orientation identical to Canvas 2D (no vertical flip)', () => {
+    // Regression pin for the upside-down Program window: the layer pass
+    // draws source top row (texture v=0, no UNPACK_FLIP_Y) at the rect top
+    // and negates clip.y into the framebuffer; the composite pass samples
+    // the framebuffer texture (v=0 = frame bottom) with v_uv.y=0 at canvas
+    // bottom. Any extra v flip in either shader inverts the program.
+    const { gl, calls } = createStubGL();
+    const installed = installFakeCanvasElements({ gl });
+    try {
+      const canvas = createFakeCanvas({ gl });
+      const compositor = new WebGLCompositor(canvas, 1280, 720);
+      const shaders = calls
+        .filter((c) => c.method === 'shaderSource')
+        .map((c) => String(c.args[1]));
+      const layerVert = shaders.find((s) => s.includes('u_cropUV'));
+      const compositeFrag = shaders.find((s) => s.includes('u_prev'));
+      expect(layerVert).toBeDefined();
+      expect(compositeFrag).toBeDefined();
+      // Layer pass: canvas-coords rect top -> framebuffer top, crop top at
+      // the quad top vertex (a_pos.y=0), mirror flips u only.
+      expect(layerVert).toContain('gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);');
+      expect(layerVert).toContain('uv.y = mix(u_cropUV.y, u_cropUV.w, uv.y);');
+      expect(layerVert).not.toContain('1.0 - uv.y');
+      // Composite pass: sample frame textures unflipped.
+      expect(compositeFrag).toContain('vec2 uv = v_uv;');
+      expect(compositeFrag).not.toContain('1.0 - v_uv.y');
+      // Source textures upload unflipped; a FLIP_Y here would invert every
+      // camera/screen/image/video layer.
+      expect(calls.some((c) => c.method === 'pixelStorei')).toBe(false);
+      compositor.destroy();
+    } finally {
+      installed.restore();
+    }
+  });
+
   it('uploads a static image texture once across frames', () => {
     const { gl, calls } = createStubGL();
     const installed = installFakeCanvasElements({ gl });
