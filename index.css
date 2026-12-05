@@ -185,3 +185,76 @@
 .scream-progress {
   animation: scream-progress linear forwards;
 }
+
+/* ===========================================
+   Form entry contrast — black text on white
+   ===========================================
+   The app shell is dark (body text-white), and most fields carry dark
+   utility classes (dark background + text-white). When a field
+   rendered with a white background — browser default for fields with
+   no/undefined background utility (e.g. bg-dark-950, which is not in
+   the Tailwind palette), Chrome autofill paint, or native select
+   dropdowns — the inherited/utility white text became white-on-white
+   and typed text was invisible.
+
+   Rule (Matthew, Dec 5 2026): every form entry is black text on a
+   white background. These rules are deliberately UNLAYERED so they
+   win over Tailwind's background/text/placeholder utilities (specificity raised with :not([hidden]) where needed;
+   outline-none) without !important. Non-text controls (checkbox,
+   radio, range, color, file, buttons) are excluded. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']),
+textarea:not([hidden]),
+select:not([hidden]) {
+  background-color: #ffffff;
+  color: #000000;
+  caret-color: #000000;
+  color-scheme: light;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image'])::placeholder,
+textarea:not([hidden])::placeholder {
+  color: #595959;
+  opacity: 1;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):focus,
+textarea:not([hidden]):focus,
+select:not([hidden]):focus {
+  outline: 2px solid #f97316;
+  outline-offset: 1px;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):disabled,
+textarea:not([hidden]):disabled,
+select:not([hidden]):disabled {
+  background-color: #f3f4f6;
+  color: #374151;
+  -webkit-text-fill-color: #374151;
+  opacity: 1;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image'])[readonly],
+textarea:not([hidden])[readonly] {
+  background-color: #f9fafb;
+  color: #000000;
+  -webkit-text-fill-color: #000000;
+}
+
+select:not([hidden]) option,
+select:not([hidden]) optgroup {
+  background-color: #ffffff;
+  color: #000000;
+}
+
+/* Chrome/Safari autofill paints its own pale background; force the
+   text black and the fill white so autofilled entries stay readable. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: #000000;
+  caret-color: #000000;
+  box-shadow: inset 0 0 0 1000px #ffffff;
+  transition: background-color 9999s ease-in-out 0s;
+}
