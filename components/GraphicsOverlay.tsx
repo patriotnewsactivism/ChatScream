@@ -199,7 +199,7 @@ const GraphicsOverlay: React.FC<GraphicsOverlayProps> = ({
       : []),
   ];
 
-  const inputClass = 'w-full bg-dark-950 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white';
+  const inputClass = 'w-full bg-white border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-black';
   const btnSm = 'p-1.5 rounded-lg border border-gray-700 hover:bg-gray-700 transition-colors';
 
   return (
