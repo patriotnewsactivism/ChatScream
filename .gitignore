@@ -1,6 +1,7 @@
 node_modules/
 dist/
 server/data/runtime.json
+server/data/audit.log
 .env
 .env.local
 .env.production
@@ -25,3 +26,4 @@ firebase-debug.log*
 # Google OAuth client credential downloads — these contain a live client_secret
 client_secret*.json
 *.apps.googleusercontent.com.json
+server/data/broadcast/

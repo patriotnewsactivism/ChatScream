@@ -52,7 +52,23 @@ const freshUsage = (periodKey) => ({
   activeCloudSession: null,
   sessions: [],
   resetAt: nowIso(),
+  // Relay usage (Assembly Bible Phase 4, item 16): metered per-session
+  // bandwidth / encode / storage from server/relay.js, reported at
+  // session destroy. Same billing period as the cloud-hours ledger.
+  relaySessions: [],
+  relayIngestBytes: 0,
+  relayEgressBytes: 0,
+  relayEncodeSeconds: 0,
+  relayStandbySeconds: 0,
+  relayRecordingBytes: 0,
+  relaySessionsCount: 0,
+  relayEstimatedCostUsd: 0,
 });
+
+const nonNegativeNumber = (value) => {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+};
 
 const normalizeUsage = (record) => {
   const cloud = record?.profile?.usage?.cloud || {};
@@ -70,6 +86,14 @@ const normalizeUsage = (record) => {
     activeCloudSession: cloud.activeCloudSession || null,
     sessions: Array.isArray(cloud.sessions) ? cloud.sessions.slice(-500) : [],
     resetAt: cloud.resetAt || nowIso(),
+    relaySessions: Array.isArray(cloud.relaySessions) ? cloud.relaySessions.slice(-200) : [],
+    relayIngestBytes: nonNegativeNumber(cloud.relayIngestBytes),
+    relayEgressBytes: nonNegativeNumber(cloud.relayEgressBytes),
+    relayEncodeSeconds: nonNegativeNumber(cloud.relayEncodeSeconds),
+    relayStandbySeconds: nonNegativeNumber(cloud.relayStandbySeconds),
+    relayRecordingBytes: nonNegativeNumber(cloud.relayRecordingBytes),
+    relaySessionsCount: Math.max(0, Math.round(Number(cloud.relaySessionsCount) || 0)),
+    relayEstimatedCostUsd: nonNegativeNumber(cloud.relayEstimatedCostUsd),
   };
 };
 
@@ -207,6 +231,81 @@ export const endDurableCloudSession = async ({ uid, sessionId, endedAt = Date.no
     usage: next,
     session,
   };
+};
+
+// ── Relay usage (Assembly Bible Phase 4, item 16) ─────────────────────
+// The broadcast relay meters real bytes/seconds per session and reports
+// the finished record here at destroy time. This folds it into the same
+// per-customer, per-period ledger as the cloud-hours sessions, so
+// bandwidth, storage and processing expenses are visible per customer
+// in one place. mergeRelaySession is pure (unit-testable); the store
+// wrapper below is the only I/O.
+
+const sanitizeRelaySession = (session) => {
+  const estimatedCost = session?.estimatedCost;
+  const estimatedCostUsd =
+    nonNegativeNumber(estimatedCost?.totalUsd) || nonNegativeNumber(session?.estimatedCostUsd);
+  return {
+    sessionId: String(session?.sessionId || '').slice(0, 160),
+    startedAt: String(session?.startedAt || ''),
+    endedAt: String(session?.endedAt || ''),
+    durationSeconds: Math.max(0, Math.round(Number(session?.durationSeconds) || 0)),
+    ingestBytes: nonNegativeNumber(session?.ingestBytes),
+    egressBytes: nonNegativeNumber(session?.egressBytes),
+    encodeSeconds: nonNegativeNumber(session?.encodeSeconds),
+    standbySeconds: nonNegativeNumber(session?.standbySeconds),
+    recordingBytes: nonNegativeNumber(session?.recordingBytes),
+    droppedChunks: Math.max(0, Math.round(Number(session?.droppedChunks) || 0)),
+    destinationCount: Math.max(0, Math.round(Number(session?.destinationCount) || 0)),
+    sharedEncode: session?.sharedEncode === true,
+    encoder: typeof session?.encoder === 'string' ? session.encoder.slice(0, 40) : null,
+    estimatedCostUsd: Math.round(estimatedCostUsd * 1000000) / 1000000,
+    reapedReason:
+      typeof session?.reapedReason === 'string' ? session.reapedReason.slice(0, 40) : null,
+    recordedAt: nowIso(),
+  };
+};
+
+export const mergeRelaySession = (usage, session) => {
+  const next = {
+    ...(usage || {}),
+    relaySessions: Array.isArray(usage?.relaySessions) ? [...usage.relaySessions] : [],
+    relayIngestBytes: nonNegativeNumber(usage?.relayIngestBytes),
+    relayEgressBytes: nonNegativeNumber(usage?.relayEgressBytes),
+    relayEncodeSeconds: nonNegativeNumber(usage?.relayEncodeSeconds),
+    relayStandbySeconds: nonNegativeNumber(usage?.relayStandbySeconds),
+    relayRecordingBytes: nonNegativeNumber(usage?.relayRecordingBytes),
+    relaySessionsCount: Math.max(0, Math.round(Number(usage?.relaySessionsCount) || 0)),
+    relayEstimatedCostUsd: nonNegativeNumber(usage?.relayEstimatedCostUsd),
+  };
+  const entry = sanitizeRelaySession(session);
+  if (!entry.sessionId) return { usage: next, recorded: false };
+  // Idempotent: a retried report for the same session must not
+  // double-count. The relay sends each session once, but the network
+  // may deliver the report twice.
+  if (next.relaySessions.some((item) => item?.sessionId === entry.sessionId)) {
+    return { usage: next, recorded: false, duplicate: true };
+  }
+  next.relaySessions = [...next.relaySessions, entry].slice(-200);
+  next.relayIngestBytes += entry.ingestBytes;
+  next.relayEgressBytes += entry.egressBytes;
+  next.relayEncodeSeconds = Math.round((next.relayEncodeSeconds + entry.encodeSeconds) * 100) / 100;
+  next.relayStandbySeconds = Math.round((next.relayStandbySeconds + entry.standbySeconds) * 100) / 100;
+  next.relayRecordingBytes += entry.recordingBytes;
+  next.relaySessionsCount += 1;
+  next.relayEstimatedCostUsd =
+    Math.round((next.relayEstimatedCostUsd + entry.estimatedCostUsd) * 1000000) / 1000000;
+  return { usage: next, recorded: true, session: entry };
+};
+
+export const recordRelaySession = async ({ uid, session }) => {
+  const record = await getUserByUid(uid);
+  if (!record) return { recorded: false, reason: 'user_not_found' };
+  const usage = normalizeUsage(record);
+  const merged = mergeRelaySession(usage, session);
+  if (!merged.recorded) return { recorded: false, duplicate: merged.duplicate === true, usage };
+  await saveUsage(record, merged.usage);
+  return { recorded: true, usage: merged.usage, session: merged.session };
 };
 
 // Find the owner of a durable active cloud session by its session id. Used

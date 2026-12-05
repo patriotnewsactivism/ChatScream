@@ -102,10 +102,18 @@ import {
 } from './services/guestInvites';
 import { guestSourceId } from './services/sourceRegistry';
 import { useAuth } from './contexts/AuthContext';
-import { createScreamAlert, ScreamAlert, calculateScreamDuration } from './services/chatScreamer';
+import {
+  createScreamAlert,
+  ScreamAlert,
+  DEFAULT_SCREAM_SETTINGS,
+} from './services/chatScreamer';
+import { useScreamDirectorQueue } from './services/screamQueue';
+import ScreamQueuePanel from './components/ScreamQueuePanel';
 import ScreamOverlay from './components/ScreamOverlay';
 import { apiRequest, ApiRequestError, buildApiUrl, buildWsUrl } from './services/apiClient';
 import { chatAggregator, AggregatedMessage } from './services/chatAggregator';
+import { unifiedChatStore } from './services/unifiedChat';
+import { useUnifiedChat } from './hooks/useUnifiedChat';
 import { isAdminEmail } from './services/stripe';
 import { getInternalStudioBridgeState } from './services/internalStudioBridge';
 import {
@@ -243,7 +251,15 @@ const App: FC = () => {
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [musicElement, setMusicElement] = useState<HTMLAudioElement | null>(null);
-  const [activeScream, setActiveScream] = useState<ScreamAlert | null>(null);
+  // ── Chat Screamer director queue (item 20) ────────────────────────────
+  // Paid screams arrive via the scream WebSocket room and go through this
+  // queue before airing: fraud-flagged / review-mode alerts wait for the
+  // director, and the emergency mute holds everything. `activeScream` is
+  // the alert currently on air — the compositor and ScreamOverlay render it.
+  const screamQueue = useScreamDirectorQueue(DEFAULT_SCREAM_SETTINGS);
+  const screamQueueRef = useRef(screamQueue);
+  screamQueueRef.current = screamQueue;
+  const activeScream = screamQueue.activeAlert;
   const [mediaError, setMediaError] = useState<string | null>(null);
 
   // audio mixer
@@ -312,6 +328,9 @@ const App: FC = () => {
   const activeScene = sceneLibrary.activeScene;
   const [liveMessages, setLiveMessages] = useState<AggregatedMessage[]>([]);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  // Unified live chat (Item 19): search / pin / spam filter / blocked users /
+  // gated replies, layered over the platform aggregator feed.
+  const unifiedChat = useUnifiedChat();
   const commentPreviousLowerThirdRef = useRef<GraphicsState['lowerThird'] | null>(null);
   const [aiModeratorConfig, setAiModeratorConfig] = useState(getDefaultAIModeratorConfig);
   const [aiModeratorUsage, setAiModeratorUsage] = useState<AIModeratorUsage | null>(null);
@@ -411,13 +430,14 @@ const App: FC = () => {
                 msg.alert.message || '',
                 user.uid,
               );
-              if (alert) {
-                setActiveScream(alert);
-                // Play sound effect
-                import('./services/chatScreamer').then(({ playScreamSound }) => {
-                  playScreamSound(alert.tier);
-                });
-              }
+              // The server already fraud-screened + approved this payment;
+              // it airs through the director queue (a muted show holds it
+              // for the director instead of flashing it on air).
+              if (alert) screamQueueRef.current.enqueue(alert, true);
+            } else if (msg.type === 'scream_queued' && msg.alert) {
+              // Held for review (fraud flag, review mode, or muted show):
+              // the server's verdict rides on the payload — queue as-is.
+              screamQueueRef.current.enqueueRemote(msg.alert);
             }
           } catch {
             // Bad message — ignore
@@ -819,9 +839,75 @@ const App: FC = () => {
   const triggerScream = (donor: string, amount: number, message: string) => {
     const scream = createScreamAlert(donor, amount, message, user?.uid || 'demo');
     if (scream) {
-      setActiveScream(scream);
-      const duration = calculateScreamDuration(scream.tier, message.length);
-      setTimeout(() => setActiveScream(null), duration);
+      // Demo fires go through the same queue as paid screams (fraud rules
+      // + moderation mode + mute all apply), so the preview is honest.
+      screamQueue.enqueue(scream);
+    }
+  };
+
+  // ── scream director controls (server-persisted where it matters) ──────
+  // Approve/reject/mute/mode are confirmed with the server first so the
+  // server queue and the studio queue cannot disagree about a paid alert.
+  const handleScreamApprove = async (id: string) => {
+    if (!user?.uid) return;
+    try {
+      await apiRequest(`/api/scream/queue/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        body: { streamerUid: user.uid },
+        token: sessionToken,
+      });
+      screamQueue.approve(id);
+    } catch (error) {
+      console.error('Failed to approve scream:', error);
+      setMobileTip('Could not approve that scream.');
+    }
+  };
+
+  const handleScreamReject = async (id: string) => {
+    if (!user?.uid) return;
+    try {
+      await apiRequest(`/api/scream/queue/${encodeURIComponent(id)}/reject`, {
+        method: 'POST',
+        body: { streamerUid: user.uid, reason: 'director' },
+        token: sessionToken,
+      });
+      screamQueue.reject(id, 'director');
+    } catch (error) {
+      console.error('Failed to reject scream:', error);
+      setMobileTip('Could not reject that scream.');
+    }
+  };
+
+  const handleScreamMuteToggle = async () => {
+    if (!user?.uid) return;
+    const muted = !screamQueue.muted;
+    try {
+      await apiRequest('/api/scream/mute', {
+        method: 'POST',
+        body: { streamerUid: user.uid, muted },
+        token: sessionToken,
+      });
+    } catch (error) {
+      console.error('Failed to persist scream mute:', error);
+      // Local mute still applies — the kill-switch must work even if the
+      // server call fails; the server re-syncs on the next queue fetch.
+    }
+    if (muted) screamQueue.muteAll();
+    else screamQueue.unmute();
+  };
+
+  const handleScreamModeChange = async (mode: 'auto' | 'review') => {
+    if (!user?.uid) return;
+    screamQueue.setMode(mode);
+    try {
+      await apiRequest('/api/scream/mode', {
+        method: 'POST',
+        body: { streamerUid: user.uid, mode },
+        token: sessionToken,
+      });
+    } catch (error) {
+      console.error('Failed to persist scream mode:', error);
+      setMobileTip('Mode changed locally; server did not confirm.');
     }
   };
 
@@ -1418,8 +1504,11 @@ const App: FC = () => {
         fetch(buildApiUrl(`/api/streaming/chat-config${params}`), {
           headers: { Authorization: `Bearer ${token}` },
         })
-          .then((r) => r.json())
-          .then(({ config }) => {
+          .then((r) => {
+            if (!r.ok) throw new Error(`Chat config request failed (${r.status})`);
+            return r.json();
+          })
+          .then(({ config, platforms }) => {
             chatAggregator.clearHistory();
             chatAggregator.start({
               youtube: config?.youtube?.liveChatId
@@ -1441,10 +1530,32 @@ const App: FC = () => {
                     }
                   : undefined,
             });
+            // Surface per-platform connection state (incl. the reason a
+            // platform is absent) so replies are honestly gated in the UI.
+            if (platforms && typeof platforms === 'object') {
+              const status: Record<string, { connected: boolean; reason?: string }> = {};
+              for (const platform of ['youtube', 'twitch', 'facebook'] as const) {
+                const entry = platforms[platform];
+                if (entry && typeof entry === 'object') {
+                  status[platform] = {
+                    connected: Boolean(entry.connected),
+                    reason:
+                      typeof entry.reason === 'string' && entry.reason ? entry.reason : undefined,
+                  };
+                }
+              }
+              unifiedChatStore.setPlatformStatus(status);
+            }
           })
           .catch((err) => console.warn('Chat config fetch failed:', err));
 
-        const unsubscribe = chatAggregator.subscribe((msgs) => setLiveMessages([...msgs]));
+        // Unified chat store (Item 19): spam filtering, pinning, blocked
+        // users and search run over the aggregator feed. The snapshot's
+        // messages are the visible feed (spam / blocked / hidden removed).
+        unifiedChatStore.start();
+        const unsubscribe = unifiedChatStore.subscribe((snap) =>
+          setLiveMessages([...snap.messages]),
+        );
         // Store unsubscribe so we can clean up when streaming stops
         (prevStreaming as any)._unsubscribeChat = unsubscribe;
       }
@@ -1455,10 +1566,12 @@ const App: FC = () => {
       void setNativeBroadcastLive(false);
       // Stop chat aggregation
       chatAggregator.stop();
+      unifiedChatStore.stop();
       if (typeof (prevStreaming as any)._unsubscribeChat === 'function') {
         (prevStreaming as any)._unsubscribeChat();
         (prevStreaming as any)._unsubscribeChat = null;
       }
+      unifiedChatStore.clear();
       setLiveMessages([]);
       // Show post-stream panel if we have content
       if (streamTranscript.wordCount > 0 || evidenceMarkers.markers.length > 0) {
@@ -1823,7 +1936,7 @@ const App: FC = () => {
         captionGraphics={captionGraphics}
       />
       {/* HTML/CSS Scream Overlay over multiview */}
-      <ScreamOverlay alert={activeScream} onDismiss={() => setActiveScream(null)} />
+      <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
       {/* Quick controls bar (below multiview) */}
       <div className="flex flex-wrap items-center justify-center gap-2 max-w-full bg-dark-900/85 backdrop-blur-md px-4 py-2 rounded-3xl border border-gray-700 shadow-xl mx-auto w-fit">
         <button
@@ -1944,7 +2057,7 @@ const App: FC = () => {
       />
 
       {/* HTML/CSS Scream Overlay (replaces canvas-based rendering) */}
-      <ScreamOverlay alert={activeScream} onDismiss={() => setActiveScream(null)} />
+      <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
 
       {/* Legal citation lower-third overlay */}
       {activeCitation && (
@@ -2447,6 +2560,21 @@ const App: FC = () => {
               saving={aiModeratorSaving}
               onChange={setAiModeratorConfig}
               onSave={saveAIModeratorSettings}
+            />
+          </div>
+          {/* Chat Screamer director queue (item 20): moderation, mute, intensity */}
+          <div className="border-t border-gray-700 pt-3">
+            <ScreamQueuePanel
+              queue={screamQueue.items}
+              activeAlertId={screamQueue.activeAlert?.id ?? null}
+              muted={screamQueue.muted}
+              mode={screamQueue.mode}
+              intensity={screamQueue.intensity}
+              onApprove={handleScreamApprove}
+              onReject={handleScreamReject}
+              onMuteToggle={handleScreamMuteToggle}
+              onModeChange={handleScreamModeChange}
+              onIntensityChange={screamQueue.setIntensity}
             />
           </div>
         </div>
@@ -3271,6 +3399,16 @@ const App: FC = () => {
         liveMessages={liveMessages}
         highlightedCommentId={highlightedCommentId}
         onHighlightComment={handleHighlightComment}
+        pinnedMessages={unifiedChat.pinned}
+        spamFilteredCount={unifiedChat.spamFilteredCount}
+        blockedUsers={unifiedChat.blockedUsers}
+        replyEligibility={unifiedChat.replyEligibility()}
+        onPinMessage={unifiedChat.pinMessage}
+        onUnpinMessage={unifiedChat.unpinMessage}
+        onHideMessage={unifiedChat.hideMessage}
+        onBlockUser={unifiedChat.blockUser}
+        onUnblockUser={unifiedChat.unblockUser}
+        onReplyToMessage={unifiedChat.replyToMessage}
       />
 
       {guestInviteModal}

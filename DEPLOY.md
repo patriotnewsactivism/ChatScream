@@ -125,3 +125,78 @@ After a deployment verify:
 - YouTube connection uses the dedicated YouTube credential pair.
 - Facebook quick-connect is enabled only when its backend credentials and permissions are valid.
 - A short private stream reaches each provider before a public event.
+
+## Hermes broadcast worker (Assembly Bible Phase 4, item 15)
+
+> Deviation from the split architecture above, recorded here deliberately:
+> the live ChatScream deployment is Hermes-only (144.126.142.194). No Cloud
+> Run, AWS, or Vercel resources are provisioned for broadcasting. The
+> "cloud" in cloud production means "a server-side compositor job on
+> Hermes", not a public-cloud worker. The Cloud Run / external provider
+> code paths remain in the repo as fallbacks; the deployed provider is
+> Hermes (`WORKER_PROVIDER=hermes`).
+
+Three broadcast modes (see `services/broadcastModes.ts` and
+`GET /api/broadcast-v1/modes`):
+
+- **Local production** — the phone creates the program feed; the relay
+  (`server/relay.js`, `RELAY_ONLY=true`) distributes it to the selected
+  platforms. Unchanged from before.
+- **Cloud production** — cameras and media feed a worker-hosted compositor
+  on Hermes; the phone becomes a remote directing interface. The API
+  starts a worker job (`POST /api/broadcast-v1/projects/:id/start`), binds
+  the director room to the cloud session id, and forwards the phone's
+  cloud commands (`standby`, `playlist-next`, `switch-source`) to the
+  worker. Worker jobs run FFmpeg on Hermes
+  (`server/commercial/hermesWorkerJobs.js`).
+- **Automated broadcasting** — a schedule's playlist runs on the worker
+  with no phone or computer connected. Schedules live in the durable
+  broadcast store (`server/data/broadcast/broadcast-state.json`, 0600)
+  and are fired by the scheduler tick loop inside the API process
+  (`server/commercial/broadcastScheduler.js`).
+
+### Disconnect fallback
+
+The worker is a server-side process, so a director phone disconnecting
+never stops playback — cloud-hosted media keeps playing. If the
+disconnected phone was also the only camera (browser-ingest source), the
+worker swaps the FFmpeg input to a server-generated standby slate after a
+short grace period (`HERMES_INGEST_GRACE_MS`, default 3000) and swaps back
+when ingest resumes.
+
+### Running it on Hermes
+
+Two processes, both under systemd (see `chatscream.service` and
+`chatscream-worker.service`):
+
+```bash
+# 1. The API (existing service) — needs in .env.production:
+#    WORKER_PROVIDER=hermes
+#    HERMES_WORKER_URL=http://127.0.0.1:8788
+#    HERMES_WORKER_API_TOKEN=<same token as the worker>
+# 2. The worker (new service):
+sudo systemctl enable --now chatscream-worker
+```
+
+Worker entrypoint: `node server/hermes-worker.js`. It refuses to start
+without `HERMES_WORKER_API_TOKEN`. Health: `GET http://127.0.0.1:8788/health`.
+Verify end to end before trusting a broadcast: `GET /api/broadcast-v1/worker-health`
+(authenticated) must report `{ "provider": "hermes", "configured": true, "healthy": true }`,
+then start a cloud broadcast from a project and confirm the worker job reaches
+`running`.
+
+### Limits (known, not yet proven live)
+
+- No live RTMP delivery proof: no platform stream key was available in the
+  build environment, so worker output was validated to local files only
+  (`file:` destinations, validation mode). The first real RTMP broadcast
+  from Hermes is still owed.
+- No live phone/camera proof: browser ingest was validated with a WebSocket
+  client feeding bytes, not a real phone MediaRecorder stream.
+- A worker restart loses running jobs (in-memory job state). The durable
+  project/schedule state survives; the API reconciles finished cloud
+  sessions via `/api/cloud-v2/status`.
+- Automated schedules store destination stream keys at rest on Hermes
+  (required — no client is connected at fire time). The schedule file is
+  0600 in a 0700 directory, the same trust boundary as
+  `server/data/runtime.json`.

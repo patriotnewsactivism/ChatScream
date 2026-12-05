@@ -5,6 +5,13 @@ import { validateProgramStream } from './streaming/broadcastValidation';
 import { streamEnforcement, EnforcementResult } from './streamEnforcement';
 import type { PlanTier } from './stripe';
 import { captureException } from './sentry';
+import { getStreamKey, prepareYouTubeBroadcast } from './oauthService';
+import { getCatalogEntry } from './destinations/destinationCatalog';
+import {
+  runDestinationPreflight,
+  summarizePreflight,
+  type DestinationPreflightResult,
+} from './destinations/destinationPreflight';
 
 /**
  * Enhanced RTMP Sender with Dual-Pipeline Architecture
@@ -140,6 +147,74 @@ export class RTMPSender {
     return this.router.getBroadcastStatus();
   }
 
+  /**
+   * Run the client-side destination preflight for a set of destinations
+   * without starting anything (Assembly Bible Phase 4, item 17). The UI
+   * calls this from the preflight button; connect() runs the same checks
+   * and refuses to start when a destination fails.
+   */
+  public preflightDestinations(destinations: Destination[]): DestinationPreflightResult[] {
+    return runDestinationPreflight(destinations.filter((d) => d.isEnabled));
+  }
+
+  /**
+   * Resolve OAuth stream keys that were never fetched (Assembly Bible
+   * Phase 4, item 17). A destination created from a linked account carries
+   * the placeholder key 'oauth-linked' until the real key is pulled from
+   * the platform — routing that placeholder would fail at the relay with
+   * an opaque auth error, so keys are resolved here, before preflight and
+   * before any pipeline or socket work. The server refreshes the stored
+   * access token while fetching, so this is also the token-refresh step
+   * of the lifecycle. Throws a named, actionable error when a key cannot
+   * be fetched; the caller reports it instead of starting a half-live
+   * broadcast.
+   */
+  private async resolveOAuthStreamKeys(destinations: Destination[]): Promise<Destination[]> {
+    const resolved: Destination[] = [];
+    for (const dest of destinations) {
+      const needsKey =
+        dest.authType === 'oauth' &&
+        (!dest.streamKey || dest.streamKey.trim() === '' || dest.streamKey === 'oauth-linked');
+      if (!needsKey) {
+        resolved.push(dest);
+        continue;
+      }
+      const entry = getCatalogEntry(dest.platform);
+      const oauthPlatform = entry?.oauthPlatform;
+      if (!oauthPlatform || !['youtube', 'facebook', 'twitch', 'tiktok'].includes(oauthPlatform)) {
+        throw new Error(
+          `${dest.name}: no stream key is set, and ${dest.platform} has no automatic key fetch — paste the key from the platform dashboard.`,
+        );
+      }
+      const result = await getStreamKey(
+        oauthPlatform as 'youtube' | 'facebook' | 'twitch' | 'tiktok',
+      );
+      if (result.error || !result.streamKey) {
+        throw new Error(
+          `${dest.name}: could not fetch a stream key — ${result.error || 'the platform returned no key'}. Reconnect the ${dest.platform} account and try again.`,
+        );
+      }
+      const next: Destination = {
+        ...dest,
+        streamKey: result.streamKey,
+        serverUrl: result.ingestUrl || dest.serverUrl,
+      };
+      // YouTube broadcast management: bind a liveBroadcast to the reusable
+      // stream so the ingest has a broadcast to land on. Best-effort —
+      // RTMP ingest still works without it, so a failure only warns.
+      if (oauthPlatform === 'youtube') {
+        const prepared = await prepareYouTubeBroadcast();
+        if (prepared.broadcastId) {
+          console.log(`📺 YouTube broadcast ready: ${prepared.broadcastId}`);
+        } else if (prepared.error) {
+          console.warn(`YouTube broadcast preparation failed (${prepared.error}); continuing with RTMP ingest.`);
+        }
+      }
+      resolved.push(next);
+    }
+    return resolved;
+  }
+
   private async connectInner(
     stream: MediaStream,
     destinations: Destination[],
@@ -202,18 +277,28 @@ export class RTMPSender {
         });
       }
 
+      // Step 1b: Resolve OAuth stream keys (the server refreshes the stored
+      // access token while fetching) and preflight every destination. A
+      // failed check throws before any pipeline or socket work starts, so
+      // a bad destination can never produce a half-live broadcast.
+      const resolvedDestinations = await this.resolveOAuthStreamKeys(split.allowed);
+      const preflight = runDestinationPreflight(resolvedDestinations);
+      if (preflight.some((result) => !result.ready)) {
+        throw new Error(`Cannot start broadcast: ${summarizePreflight(preflight)}`);
+      }
+
       // Step 2: Initialize streaming pipeline
       await this.pipeline.initialize({
         mode: this.config.streamingMode,
         stream: this.stream,
-        destinations: split.allowed,
+        destinations: resolvedDestinations,
         userPlan: this.config.userPlan,
         userId: this.config.userId,
         cloudHoursUsed: this.config.cloudHoursUsed,
       });
 
       // Step 3: Start pipeline
-      await this.pipeline.start(split.allowed);
+      await this.pipeline.start(resolvedDestinations);
 
       // Step 4: Route to destinations
       const processedStream = this.pipeline.getStream();
@@ -221,16 +306,16 @@ export class RTMPSender {
         throw new Error('Failed to get processed stream from pipeline');
       }
 
-      await this.router.route(processedStream, split.allowed, options);
+      await this.router.route(processedStream, resolvedDestinations, options);
       this.lastSessionId = this.router.getSessionId();
 
       // Step 5: Register active enforcement
       streamEnforcement.registerActiveStream(this.config.userId, {
         userId: this.config.userId,
         userPlan: this.config.userPlan,
-        currentDestinations: split.allowed.length,
+        currentDestinations: resolvedDestinations.length,
         cloudHoursUsed: this.config.cloudHoursUsed,
-        requestedDestinations: split.allowed.length,
+        requestedDestinations: resolvedDestinations.length,
         streamingMode: this.config.streamingMode,
       });
 
@@ -239,7 +324,7 @@ export class RTMPSender {
         this.startCloudMonitoring();
       }
 
-      console.log(`🟢 Successfully went live to ${split.allowed.length} destinations.`);
+      console.log(`🟢 Successfully went live to ${resolvedDestinations.length} destinations.`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       console.error('❌ Connection failed:', errorMessage);

@@ -6,6 +6,32 @@ import path from 'node:path';
 import http from 'node:http';
 import { getRecordingObject, isS3Enabled, uploadRecordingFile } from './storage.js';
 import { createSessionStore } from './relay/sessionStore.js';
+import {
+  groupDestinationsForSharedEncode,
+  formatForDestination,
+  buildSharedEncodeArgs,
+  createTeeMonitor,
+  probeHardwareEncoders,
+  selectVideoEncoder,
+  encoderArgs,
+  DEFAULT_SHARED_ENCODE_BITRATE_KBPS,
+} from './services/sharedEncode.js';
+import {
+  createSessionMeter,
+  estimateUsageCost,
+  hasBillableUsage,
+  DEFAULT_COST_RATES,
+} from './services/relayUsage.js';
+import { assessSession, reaperPolicyFromEnv } from './services/workerReaper.js';
+import {
+  buildDestinationOutputUrl,
+  resolveDefaultIngestUrl,
+} from '../shared/destinationCatalog.js';
+import { validateRtmpDestination, isValidStreamKey } from './services/rtmpDestinationValidator.js';
+import { maxConcurrentSessionsForPlan, splitDestinationsByPlan } from './services/planLimits.js';
+import { createRateLimiter } from './services/rateLimiter.js';
+import { audit } from './services/auditLog.js';
+import { createHeartbeat } from './services/wsHeartbeat.js';
 import { vodArchivalService } from './services/vodArchival.js';
 import {
   ReplayBuffer,
@@ -33,6 +59,47 @@ const allowedOrigins = new Set(
 );
 const recordingDir = process.env.RELAY_RECORDING_TMP_DIR || '/tmp/chatscream-recordings';
 fs.mkdirSync(recordingDir, { recursive: true });
+// ── Cost optimization (Assembly Bible Phase 4, item 16) ──────────────
+// Encode once, distribute to many: compatible destinations share one
+// FFmpeg encode via the tee muxer instead of one re-encode each.
+// RELAY_SHARED_ENCODE=false restores the old one-process-per-destination
+// behaviour. RELAY_HW_ENCODER=auto|hardware|software picks the encoder
+// (see server/services/sharedEncode.js selectVideoEncoder).
+const sharedEncodeEnabled = String(process.env.RELAY_SHARED_ENCODE || 'true') !== 'false';
+const hwEncoderPreference = String(process.env.RELAY_HW_ENCODER || 'auto');
+// Abandoned-worker termination: sessions nobody uses are reaped on a
+// sweep (see server/services/workerReaper.js). Never-attached sessions
+// previously leaked until the relay restarted.
+const reaperPolicy = reaperPolicyFromEnv(process.env);
+const reaperSweepMs = Math.max(1000, Number(process.env.RELAY_REAPER_SWEEP_MS || 30000));
+// Durable usage ledger: one JSONL line per finished session with
+// billable usage. The account API is also notified best-effort (see
+// finalizeSessionUsage); the ledger is the fallback that survives a
+// failed report.
+const usageLedgerPath = process.env.RELAY_USAGE_LEDGER_PATH || path.join(recordingDir, 'usage.jsonl');
+// Hardware encoders are probed once at startup (a real encode, not a
+// listing — a driver-less box still lists h264_nvenc). Sessions that
+// start before the probe resolves use libx264.
+let hardwareEncoders = [];
+probeHardwareEncoders()
+  .then((list) => {
+    hardwareEncoders = list;
+    if (list.length > 0) console.log(`Relay hardware encoders available: ${list.join(', ')}`);
+    return list;
+  })
+  .catch(() => []);
+
+/** Pick the video encoder for a (re)spawn. `encodeCount` is how many
+ *  encodes will be running concurrently once this one starts. */
+const chooseEncoder = (encodeCount, videoBitrateKbps) => {
+  const choice = selectVideoEncoder({
+    availableHardwareEncoders: hardwareEncoders,
+    encodeCount,
+    videoBitrateKbps,
+    preference: hwEncoderPreference,
+  });
+  return choice;
+};
 // Instant-replay buffer bounds (Assembly Bible Phase 3, item 13).
 const replayBufferSeconds = Math.max(
   10,
@@ -54,6 +121,23 @@ fs.mkdirSync(chunkUploadDir, { recursive: true });
 const sessionStore = createSessionStore();
 /** Runtime state per server-owned session id (sockets, FFmpeg procs). */
 const sessions = new Map();
+/** Rate limits (Assembly Bible Phase 5, item 18): session creation and
+ *  WebSocket connection attempts are bounded per IP / per user so one
+ *  client cannot fan out into parallel broadcasts or hammer auth. */
+const sessionCreateLimiter = createRateLimiter({ windowMs: 60_000, max: 10 });
+const wsConnectLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+const httpPostLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
+/** Validated custom RTMP URLs, cached briefly so a resume/retry does not
+ *  re-resolve DNS on every respawn (cache key is the raw server URL). */
+const validatedRtmpUrls = new Map();
+const VALIDATED_URL_TTL_MS = 5 * 60 * 1000;
+/** Dev/test escape hatch ONLY: allow custom RTMP destinations pointing
+ *  at private/loopback hosts (local RTMP servers). Never set in
+ *  production — it disables the SSRF guard. */
+const allowPrivateRtmp = process.env.RELAY_ALLOW_PRIVATE_RTMP === '1';
+if (allowPrivateRtmp) {
+  console.warn('[relay] RELAY_ALLOW_PRIVATE_RTMP=1: custom RTMP destinations may target internal hosts. Never enable in production.');
+}
 /** Recovered recordings (uploaded after a crash, awaiting registration),
  *  grouped by owner uid. Loaded from disk at startup. */
 const recoveredByUser = new Map();
@@ -237,6 +321,37 @@ const getRecordingPolicy = async (token) => {
   }
 };
 
+/** Server-side subscription facts for plan enforcement (see
+ *  server/services/planLimits.js). The relay fetches them from the API
+ *  with the same bearer token that proved ownership; on any failure it
+ *  falls back to the free tier rather than failing open. */
+const getPlanInfo = async (token) => {
+  try {
+    const response = await fetch(`${authBase}/api/auth/plan`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) return { plan: 'free', status: 'active', email: '' };
+    const data = await response.json().catch(() => ({}));
+    return {
+      plan: String(data?.plan || 'free'),
+      status: String(data?.status || 'active'),
+      email: String(data?.email || ''),
+    };
+  } catch (error) {
+    console.warn('Plan lookup failed; enforcing free-tier limits:', error.message);
+    return { plan: 'free', status: 'active', email: '' };
+  }
+};
+
+/** Client IP for rate limiting. Trusts X-Forwarded-For because the relay
+ *  runs behind a proxy (Render/Cloud Run) — the socket address would be
+ *  the proxy for every client. Only meaningful because the relay is not
+ *  directly exposed; a directly-exposed deploy must not trust this header. */
+const clientIp = (req) => {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.socket?.remoteAddress || 'unknown';
+};
+
 const readJsonBody = (req, limitBytes = 8192) =>
   new Promise((resolve, reject) => {
     let size = 0;
@@ -261,10 +376,13 @@ const readJsonBody = (req, limitBytes = 8192) =>
     req.on('error', reject);
   });
 
-const createRuntimeSession = (id, ownerUid) => {
+const createRuntimeSession = (id, ownerUid, planInfo = { plan: 'free', status: 'active', email: '' }) => {
   const session = {
     id,
     ownerUid,
+    plan: planInfo.plan,
+    planStatus: planInfo.status,
+    planEmail: planInfo.email,
     ws: null,
     authenticated: false,
     authToken: '',
@@ -282,12 +400,27 @@ const createRuntimeSession = (id, ownerUid) => {
     bytesReceived: 0,
     lastStatsTime: Date.now(),
     droppedChunks: 0,
+    /** Cost optimization (item 16): creation / last-ingest clocks for
+     *  the abandoned-worker reaper, and the per-session usage meter. */
+    createdAt: Date.now(),
+    lastIngestAt: null,
+    standbySince: null,
+    reapedReason: null,
+    encoderUsed: null,
+    /** Shared-encode groups: groupKey -> { proc, destIds, outputs,
+     *  teeMonitor, startedAt }. session.procs still maps every
+     *  destination id to its feed process (shared procs appear once
+     *  per destination in the group) so existing checks keep working. */
+    groups: new Map(),
+    meter: createSessionMeter({ sessionId: id, userId: ownerUid }),
     cloudRecordingAllowed: false,
     recordingProc: null,
     recordingPath: '',
     recordingId: '',
     recordingStartedAt: 0,
     recordingPolicy: { allowed: false, storageConfigured: false, remainingBytes: 0 },
+    /** One replay-clip transcode at a time (see create_clip handler). */
+    clipInFlight: false,
     /** Instant-replay buffer: bounded ring of recent ingest chunks. */
     replayBuffer: new ReplayBuffer({ maxSeconds: replayBufferSeconds, maxBytes: replayBufferMaxBytes }),
   };
@@ -311,6 +444,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   const parsed = new URL(req.url || '/', 'http://relay.local');
+
+  // Resource-intensive recording endpoints are bounded per IP (60/min):
+  // chunked uploads, trims, and previews each spawn FFmpeg + storage I/O.
+  if (req.method === 'POST' && parsed.pathname.startsWith('/recordings/')) {
+    const ip = clientIp(req);
+    const limit = httpPostLimiter.hit(`ip:${ip}`);
+    if (!limit.allowed) {
+      audit('relay.http_rate_limited', { ip, path: parsed.pathname, resetInMs: limit.resetInMs });
+      res.writeHead(429, { 'content-type': 'application/json', 'Retry-After': String(Math.ceil(limit.resetInMs / 1000)) });
+      res.end(JSON.stringify({ message: 'Too many requests. Try again shortly.' }));
+      return;
+    }
+  }
   if (parsed.pathname === '/health' || parsed.pathname === '/api/public/capabilities') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
@@ -322,6 +468,18 @@ const server = http.createServer(async (req, res) => {
         standbyDelayMs,
         activeSessions: sessions.size,
         cloudRecordingStorage: isS3Enabled,
+        /** Cost optimization (item 16): what this relay can do, so the
+         *  client can estimate with the same numbers the meter uses. */
+        sharedEncode: sharedEncodeEnabled,
+        hardwareEncoders,
+        costRates: DEFAULT_COST_RATES,
+        reaper: {
+          sweepMs: reaperSweepMs,
+          unattachedTtlMs: reaperPolicy.unattachedTtlMs,
+          ingestIdleMs: reaperPolicy.ingestIdleMs,
+          standbyMaxMs: reaperPolicy.standbyMaxMs,
+          maxSessionMs: reaperPolicy.maxSessionMs,
+        },
       }),
     );
     return;
@@ -332,12 +490,29 @@ const server = http.createServer(async (req, res) => {
   // returns a short-lived single-use ticket for the ingest socket. With
   // { sessionId } in the body it mints a fresh ticket for an existing
   // session the caller owns (director rejoin) instead of creating one.
+  // Rate-limited per IP and per user; one live session per user (two for
+  // business) so a stolen token cannot fan out into parallel broadcasts.
   if (req.method === 'POST' && parsed.pathname === '/api/broadcast/sessions') {
+    const ip = clientIp(req);
+    const ipLimit = sessionCreateLimiter.hit(`ip:${ip}`);
+    if (!ipLimit.allowed) {
+      audit('relay.session_create_rate_limited', { ip, resetInMs: ipLimit.resetInMs });
+      res.writeHead(429, { 'content-type': 'application/json', 'Retry-After': String(Math.ceil(ipLimit.resetInMs / 1000)) });
+      res.end(JSON.stringify({ message: 'Too many session requests. Try again shortly.' }));
+      return;
+    }
     const token = readBearer(req);
     const auth = await verifyToken(token);
     if (!auth) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ message: 'Authentication required.' }));
+      return;
+    }
+    const userLimit = sessionCreateLimiter.hit(`uid:${auth.uid}`);
+    if (!userLimit.allowed) {
+      audit('relay.session_create_rate_limited', { uid: auth.uid, resetInMs: userLimit.resetInMs });
+      res.writeHead(429, { 'content-type': 'application/json', 'Retry-After': String(Math.ceil(userLimit.resetInMs / 1000)) });
+      res.end(JSON.stringify({ message: 'Too many session requests. Try again shortly.' }));
       return;
     }
     let body = {};
@@ -362,14 +537,23 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ...minted, reconnectGraceMs: graceMs }));
       return;
     }
+    const planInfo = await getPlanInfo(token);
+    const liveForUser = Array.from(sessions.values()).filter((s) => s.ownerUid === auth.uid).length;
+    if (liveForUser >= maxConcurrentSessionsForPlan(planInfo.plan)) {
+      audit('relay.session_create_rejected', { uid: auth.uid, plan: planInfo.plan, liveForUser });
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 'session_limit', message: 'You already have a live broadcast session. Stop it before starting another.' }));
+      return;
+    }
     const created = sessionStore.createWithTicket(auth.uid);
     if (!created) {
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ message: 'Could not create broadcast session.' }));
       return;
     }
-    const session = createRuntimeSession(created.sessionId, auth.uid);
+    const session = createRuntimeSession(created.sessionId, auth.uid, planInfo);
     session.authToken = token;
+    audit('relay.session_created', { uid: auth.uid, sessionId: created.sessionId, plan: planInfo.plan });
     session.recordingPolicy = await getRecordingPolicy(token);
     session.cloudRecordingAllowed = Boolean(session.recordingPolicy.allowed && isS3Enabled);
     res.writeHead(201, { 'content-type': 'application/json' });
@@ -408,6 +592,11 @@ const server = http.createServer(async (req, res) => {
         connected: Boolean(session.ws),
         standbyActive: session.standbyActive,
         destinations,
+        /** Cost optimization (item 16): live metered usage for this
+         *  session (a non-closing read — it never disturbs the meter). */
+        usage: session.meter.peek(),
+        sharedEncode: sharedEncodeEnabled,
+        encoder: session.encoderUsed || null,
       }),
     );
     return;
@@ -787,10 +976,16 @@ const server = http.createServer(async (req, res) => {
  *  media, far below this; anything larger is a protocol violation. */
 const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 * 1024 });
 
+/** Default ingest URLs, drawn from the shared destination catalog
+ *  (shared/destinationCatalog.js) so the UI, preflight, and relay agree.
+ *  Platforms with per-broadcast URLs (LinkedIn, Instagram, X) and
+ *  user-supplied URLs (Custom RTMP, SRT) have no default: the destination
+ *  must carry its own serverUrl. */
 const DEFAULT_RTMP_URLS = {
   youtube: 'rtmp://a.rtmp.youtube.com/live2/',
   facebook: 'rtmps://live-api-s.facebook.com:443/rtmp/',
   twitch: 'rtmp://live.twitch.tv/app/',
+  tiktok: 'rtmp://push.tiktokv.com/live/',
   kick: 'rtmps://fa723fc1b171.global-contribute.live-video.net:443/app/',
   rumble: 'rtmp://live-ingest.rumble.com/live/',
   custom_rtmp: '',
@@ -802,10 +997,79 @@ const resolveServerUrl = (dest) => {
   for (const [key, url] of Object.entries(DEFAULT_RTMP_URLS)) {
     if (name.includes(key.replace('_', ' ')) || name.includes(key.replace('_', ''))) return url;
   }
-  return '';
+  // Catalog lookup by Platform enum value ('YouTube' -> 'youtube') covers
+  // platforms whose key does not appear in the destination name.
+  return resolveDefaultIngestUrl(dest.platform) || '';
 };
 
-const buildArgs = (outputUrl) => [
+/**
+ * Build the FFmpeg output URL for a destination, enforcing the SSRF
+ * guard on custom RTMP hosts (Assembly Bible Phase 5, item 18).
+ *
+ * - A director-supplied serverUrl is validated (scheme, DNS → public IP
+ *   only, stream-key shape) and the result cached briefly; a failure
+ *   sends `destination_error` and audits the block — no FFmpeg process
+ *   is ever spawned for it.
+ * - Built-in platform URLs are server constants and trusted, but the
+ *   stream key is still shape-checked (a key with URL syntax could
+ *   rewrite the URL FFmpeg connects to).
+ * - SRT URLs pass through unchanged (item 17): the stream key lives
+ *   inside them as a streamid parameter; RTMP(S) appends the key.
+ *
+ * Returns the full output URL, or null when the destination must not start.
+ */
+const resolveOutputUrl = async (session, dest) => {
+  const streamKey = String(dest.streamKey || '').trim();
+  if (!isValidStreamKey(streamKey)) {
+    send(session, {
+      type: 'destination_error',
+      destId: dest.id,
+      message: 'Stream key is missing or contains characters that are not allowed.',
+    });
+    return null;
+  }
+  const customUrl = String(dest.serverUrl || '').trim();
+  if (customUrl) {
+    const cached = validatedRtmpUrls.get(customUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (!cached.ok) {
+        send(session, { type: 'destination_error', destId: dest.id, message: cached.error });
+        return null;
+      }
+      return `${cached.url}${streamKey}`;
+    }
+    const checked = await validateRtmpDestination(
+      { serverUrl: customUrl, streamKey },
+      { allowPrivate: allowPrivateRtmp },
+    );
+    validatedRtmpUrls.set(customUrl, {
+      ok: checked.ok,
+      url: checked.url || '',
+      error: checked.error || '',
+      expiresAt: Date.now() + VALIDATED_URL_TTL_MS,
+    });
+    if (!checked.ok) {
+      audit('relay.destination_blocked', { uid: session.userId, sessionId: session.id, destId: dest.id, reason: checked.error });
+      send(session, { type: 'destination_error', destId: dest.id, message: checked.error });
+      return null;
+    }
+    return `${checked.url}${streamKey}`;
+  }
+  const serverUrl = resolveServerUrl(dest);
+  if (!serverUrl) {
+    send(session, { type: 'destination_error', destId: dest.id, message: 'No RTMP server URL configured.' });
+    return null;
+  }
+  // Catalog URL builder: SRT URLs pass through unchanged, RTMP(S) appends
+  // the stream key.
+  return buildDestinationOutputUrl(serverUrl, streamKey);
+};
+
+/** Per-destination encode arguments. Defaults preserve the old
+ *  behaviour exactly (libx264 veryfast, 4500k); the encoder and
+ *  bitrate are parameters so the cost-optimization path can pick a
+ *  hardware encoder or a group bitrate (see chooseEncoder). */
+const buildArgs = (outputUrl, { encoder = 'libx264', videoBitrateKbps = 4500 } = {}) => [
   // NOTE: no +nobuffer here. On FFmpeg 8.x, AVFMT_FLAG_NOBUFFER breaks
   // VP8/VP9-in-WebM decoding from a pipe (every packet rejected as
   // invalid data), which is exactly what browsers send. +flush_packets
@@ -813,13 +1077,11 @@ const buildArgs = (outputUrl) => [
   '-fflags', '+flush_packets',
   '-flags', 'low_delay',
   '-i', 'pipe:0',
-  '-c:v', 'libx264',
-  '-preset', 'veryfast',
-  '-tune', 'zerolatency',
+  ...encoderArgs(encoder),
   '-g', '60',
-  '-b:v', '4500k',
-  '-maxrate', '4500k',
-  '-bufsize', '9000k',
+  '-b:v', `${videoBitrateKbps}k`,
+  '-maxrate', `${videoBitrateKbps}k`,
+  '-bufsize', `${videoBitrateKbps * 2}k`,
   '-c:a', 'aac',
   '-b:a', '128k',
   '-ar', '44100',
@@ -884,13 +1146,230 @@ const send = (session, payload) => {
   if (session.ws?.readyState === 1) session.ws.send(JSON.stringify(payload));
 };
 
+/** Full RTMP output URL for a destination (server URL + stream key). */
+/** Validated output URL for a destination (async: SSRF guard may resolve DNS). */
+const outputUrlFor = (session, dest) => resolveOutputUrl(session, dest);
+
+/**
+ * Kill one shared-encode group's process without respawning it. Marks
+ * every destination in the group as intentionally killed (so the proc
+ * close handler stays silent) and closes their encode metering.
+ */
+const killGroupProc = (session, groupKey) => {
+  const record = session.groups.get(groupKey);
+  if (!record) return;
+  session.groups.delete(groupKey);
+  for (const destId of record.destIds) {
+    if (session.procs.get(destId) === record.proc) session.procs.delete(destId);
+    session.intentionalKills.add(destId);
+    session.meter.noteEncodeEnd(destId);
+  }
+  try { record.proc.stdin.end(); } catch {}
+  try { record.proc.kill(); } catch {}
+};
+
+/**
+ * Spawn one shared encode for a group of format-compatible
+ * destinations (item 16): a single FFmpeg process encodes the ingest
+ * once and tees it to every destination's RTMP URL. Fault isolation
+ * comes from `onfail=ignore` on every tee slave (see
+ * buildSharedEncodeArgs) plus the tee stderr monitor, which reports
+ * each slave's failure to the director as that destination's error —
+ * one dead destination never takes the others down.
+ *
+ * Idempotent: a group whose process is already running is left alone.
+ */
+const spawnGroup = async (session, group) => {
+  const existing = session.groups.get(group.key);
+  if (existing?.proc) return;
+  // URLs resolve through the SSRF-validated resolver (item 18); a
+  // failure already sends that destination its specific error, so
+  // nothing is spawned for it and no generic error is sent here.
+  const resolved = await Promise.all(
+    group.destinations.map(async (dest) => ({ destId: dest.id, url: await outputUrlFor(session, dest) })),
+  );
+  const outputs = resolved.filter((output) => output.url);
+  if (outputs.length === 0) return;
+  const { encoder } = chooseEncoder(outputs.length, group.videoBitrateKbps);
+  session.encoderUsed = encoder;
+  let args;
+  try {
+    args = buildSharedEncodeArgs({
+      outputs,
+      videoBitrateKbps: group.videoBitrateKbps,
+      encoder,
+      videoCodec: group.videoCodec,
+      audioCodec: group.audioCodec,
+    });
+  } catch (error) {
+    // A group whose format the relay cannot encode (e.g. AV1 over
+    // RTMP/FLV) fails loudly per destination instead of silently
+    // sending the wrong codec — and never touches the other groups.
+    console.warn(`Shared encode for relay session ${session.id} not started:`, error.message);
+    for (const dest of group.destinations) {
+      send(session, { type: 'destination_error', destId: dest.id, message: error.message });
+    }
+    return;
+  }
+  console.log(
+    `Spawning shared FFmpeg encode for relay session ${session.id}: ` +
+      `${outputs.length} destination(s), ${group.videoBitrateKbps}k, ${encoder}`,
+  );
+  const proc = spawn('ffmpeg', args);
+  const teeMonitor = createTeeMonitor(outputs.map((output) => output.url));
+  const urlToDestId = new Map(outputs.map((output) => [output.url, output.destId]));
+  const record = {
+    key: group.key,
+    proc,
+    destIds: new Set(outputs.map((output) => output.destId)),
+    outputs,
+    teeMonitor,
+    startedAt: Date.now(),
+    stderrBuf: '',
+  };
+  session.groups.set(group.key, record);
+  for (const destId of record.destIds) {
+    session.procs.set(destId, proc);
+    session.meter.noteEncodeStart(destId, record.startedAt);
+  }
+
+  proc.on('error', (error) => {
+    for (const destId of record.destIds) {
+      send(session, { type: 'destination_error', destId, message: `FFmpeg failed: ${error.message}` });
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    record.stderrBuf += chunk.toString();
+    const lines = record.stderrBuf.split('\n');
+    record.stderrBuf = lines.pop() || '';
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      for (const event of teeMonitor.feed(line)) {
+        const destId = urlToDestId.get(event.destUrl);
+        if (!destId) continue;
+        if (event.type === 'slave_connected') {
+          send(session, { type: 'destination_connected', destId });
+        } else {
+          send(session, { type: 'destination_error', destId, message: `Relay output failed: ${event.reason}` });
+        }
+      }
+    }
+  });
+
+  proc.on('close', (code) => {
+    if (session.groups.get(group.key)?.proc === proc) session.groups.delete(group.key);
+    const intentional = new Set(
+      [...record.destIds].filter((destId) => session.intentionalKills.has(destId)),
+    );
+    for (const destId of record.destIds) {
+      if (session.procs.get(destId) === proc) session.procs.delete(destId);
+      session.intentionalKills.delete(destId);
+      session.meter.noteEncodeEnd(destId);
+    }
+    if (code !== 0 && code !== null) {
+      for (const destId of record.destIds) {
+        if (!intentional.has(destId)) {
+          send(session, { type: 'destination_error', destId, message: `Relay process exited with code ${code}.` });
+        }
+      }
+    }
+  });
+
+  // Prime a late-joining process with the cached init segment — but never
+  // a stale one: while awaitingInit (after a resume) the next binary
+  // chunk becomes the new init segment and is written then.
+  // The primed bytes are real egress (they reach every destination in
+  // the group), so meter them: without this, media that arrived before
+  // the group spawned — e.g. while the async URL validation was still
+  // resolving — is written but never counted.
+  if (session.initSegment && !session.awaitingInit && proc.stdin.writable) {
+    proc.stdin.write(session.initSegment);
+    for (const destId of record.destIds) session.meter.addEgress(destId, session.initSegment.length);
+  }
+};
+
+/** Spawn (or join) the shared-encode group a destination belongs to. */
+const spawnGroupDestination = async (session, dest) => {
+  const group = groupDestinationsForSharedEncode([...session.destinations.values()])
+    .find((candidate) => candidate.destinations.some((d) => d.id === dest.id));
+  if (!group) return;
+  await spawnGroup(session, group);
+};
+
+/** Respawn the whole group a destination belongs to (retry / resume). */
+const respawnDestinationGroup = async (session, destId) => {
+  const group = groupDestinationsForSharedEncode([...session.destinations.values()])
+    .find((candidate) => candidate.destinations.some((d) => d.id === destId));
+  if (!group) return;
+  killGroupProc(session, group.key);
+  await spawnGroup(session, group);
+};
+
+/**
+ * Sync live destination groups to a new destination list (shared-encode
+ * mode): remove destinations that left, kill groups whose membership,
+ * stream keys, server URLs or formats changed, and spawn groups that
+ * are new. Groups that match exactly are untouched — their encodes
+ * keep running.
+ */
+const syncDestinationGroups = async (session, next) => {
+  const nextIds = new Set(next.map((dest) => dest.id));
+  for (const existingId of [...session.destinations.keys()]) {
+    if (!nextIds.has(existingId)) stopDestination(session, existingId);
+  }
+  const prevById = new Map([...session.destinations.entries()]);
+  for (const dest of next) session.destinations.set(dest.id, dest);
+  const groups = groupDestinationsForSharedEncode(next);
+  for (const [key, record] of [...session.groups.entries()]) {
+    const wanted = groups.find((group) => group.key === key);
+    const sameMembers =
+      wanted &&
+      wanted.destinations.length === record.destIds.size &&
+      wanted.destinations.every((dest) => record.destIds.has(dest.id));
+    const sameKeys =
+      wanted &&
+      wanted.destinations.every((dest) => {
+        const prev = prevById.get(dest.id);
+        return (
+          prev &&
+          prev.streamKey === dest.streamKey &&
+          prev.serverUrl === dest.serverUrl &&
+          JSON.stringify(prev.format || null) === JSON.stringify(dest.format || null)
+        );
+      });
+    if (!wanted || !sameMembers || !sameKeys) killGroupProc(session, key);
+  }
+  for (const group of groups) {
+    if (!session.groups.has(group.key)) void spawnGroup(session, group);
+  }
+};
+
 /** Kill one destination's feed process without dropping the destination
- *  record (used for standby swaps and respawns). */
+ *  record (used for standby swaps and respawns). In shared-encode mode
+ *  the process serves the whole group, so the group is respawned
+ *  without this destination (a tee slave cannot be removed live). */
 const killFeedProc = (session, destId) => {
   const proc = session.procs.get(destId);
   if (!proc) return;
   session.procs.delete(destId);
   session.intentionalKills.add(destId);
+  session.meter.noteEncodeEnd(destId);
+  if (sharedEncodeEnabled) {
+    const groupEntry = [...session.groups.values()].find((record) => record.proc === proc);
+    if (groupEntry) {
+      groupEntry.destIds.delete(destId);
+      const remaining = [...session.destinations.values()].filter((dest) =>
+        groupEntry.destIds.has(dest.id),
+      );
+      killGroupProc(session, groupEntry.key);
+      if (remaining.length > 0) {
+        for (const group of groupDestinationsForSharedEncode(remaining)) void spawnGroup(session, group);
+      }
+      return;
+    }
+  }
   try { proc.stdin.end(); } catch {}
   try { proc.kill(); } catch {}
 };
@@ -900,21 +1379,48 @@ const stopDestination = (session, destId) => {
   session.destinations.delete(destId);
 };
 
-const spawnDestination = (session, dest) => {
-  const serverUrl = resolveServerUrl(dest);
-  if (!serverUrl) {
-    send(session, { type: 'destination_error', destId: dest.id, message: 'No RTMP server URL configured.' });
+/** Kill every live feed process without respawning (session destroy). */
+const killAllFeedProcs = (session) => {
+  for (const key of [...session.groups.keys()]) killGroupProc(session, key);
+  for (const destId of [...session.procs.keys()]) {
+    const proc = session.procs.get(destId);
+    session.procs.delete(destId);
+    session.intentionalKills.add(destId);
+    session.meter.noteEncodeEnd(destId);
+    try { proc.stdin.end(); } catch {}
+    try { proc.kill(); } catch {}
+  }
+};
+
+const spawnDestination = async (session, dest) => {
+  if (sharedEncodeEnabled) {
+    await spawnGroupDestination(session, dest);
     return;
   }
-  const base = serverUrl.endsWith('/') ? serverUrl : `${serverUrl}/`;
-  const outputUrl = `${base}${String(dest.streamKey || '').trim()}`;
+  const outputUrl = await resolveOutputUrl(session, dest);
+  if (!outputUrl) return;
+  // The per-destination path only encodes H.264/AAC (like the shared
+  // path): a destination demanding another codec fails loudly instead
+  // of receiving the wrong format.
+  const format = formatForDestination(dest);
+  if (format.videoCodec !== 'h264' || format.audioCodec !== 'aac') {
+    send(session, {
+      type: 'destination_error',
+      destId: dest.id,
+      message: `Unsupported format ${format.videoCodec}/${format.audioCodec} (this relay encodes H.264/AAC).`,
+    });
+    return;
+  }
 
   const existing = session.procs.get(dest.id);
   if (existing) return;
 
-  console.log(`Spawning FFmpeg for relay session ${session.id}, destination ${dest.id}`);
-  const proc = spawn('ffmpeg', buildArgs(outputUrl));
+  const { encoder } = chooseEncoder(Math.max(1, session.destinations.size), DEFAULT_SHARED_ENCODE_BITRATE_KBPS);
+  session.encoderUsed = encoder;
+  console.log(`Spawning FFmpeg for relay session ${session.id}, destination ${dest.id} (${encoder})`);
+  const proc = spawn('ffmpeg', buildArgs(outputUrl, { encoder }));
   session.procs.set(dest.id, proc);
+  session.meter.noteEncodeStart(dest.id);
 
   proc.on('error', (error) => {
     send(session, { type: 'destination_error', destId: dest.id, message: `FFmpeg failed: ${error.message}` });
@@ -939,6 +1445,7 @@ const spawnDestination = (session, dest) => {
   proc.on('close', (code) => {
     if (session.procs.get(dest.id) === proc) session.procs.delete(dest.id);
     const intentional = session.intentionalKills.delete(dest.id);
+    session.meter.noteEncodeEnd(dest.id);
     if (!intentional && code !== 0 && code !== null) {
       send(session, { type: 'destination_error', destId: dest.id, message: `Relay process exited with code ${code}.` });
     }
@@ -947,24 +1454,27 @@ const spawnDestination = (session, dest) => {
   // Prime a late-joining process with the cached init segment — but never
   // a stale one: while awaitingInit (after a resume) the next binary
   // chunk becomes the new init segment and is written then.
+  // Meter the primed bytes as egress (they reach the destination); see
+  // the shared-encode prime above.
   if (session.initSegment && !session.awaitingInit && proc.stdin.writable) {
     proc.stdin.write(session.initSegment);
+    session.meter.addEgress(dest.id, session.initSegment.length);
   }
 };
 
 /** Swap every live feed for the server-generated standby slate. Called
  *  shortly after the director's socket drops; the RTMP outputs stay up
  *  so platforms show "standby" instead of ending the stream. */
-const startStandby = (session) => {
+const startStandby = async (session) => {
   if (session.standbyActive || !sessions.has(session.id)) return;
   const dests = Array.from(session.destinations.values()).filter((d) => session.procs.has(d.id));
   if (dests.length === 0) return;
   session.standbyActive = true;
+  session.standbySince = Date.now();
+  session.meter.noteStandbyStart();
   for (const dest of dests) {
-    const serverUrl = resolveServerUrl(dest);
-    if (!serverUrl) continue;
-    const base = serverUrl.endsWith('/') ? serverUrl : `${serverUrl}/`;
-    const outputUrl = `${base}${String(dest.streamKey || '').trim()}`;
+    const outputUrl = await resolveOutputUrl(session, dest);
+    if (!outputUrl) continue;
     killFeedProc(session, dest.id);
     console.log(`Standby feed for relay session ${session.id}, destination ${dest.id}`);
     const proc = spawn('ffmpeg', buildStandbyArgs(outputUrl));
@@ -988,6 +1498,8 @@ const stopStandby = (session) => {
   }
   if (!session.standbyActive && session.standbyProcs.size === 0) return;
   session.standbyActive = false;
+  session.standbySince = null;
+  session.meter.noteStandbyEnd();
   for (const [destId, proc] of Array.from(session.standbyProcs.entries())) {
     session.standbyProcs.delete(destId);
     try { proc.stdin.end(); } catch {}
@@ -1256,19 +1768,114 @@ const createReplayClip = async (session, { startSecondsAgo = 0, durationSeconds 
 const destroySession = async (session) => {
   if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
   stopStandby(session);
-  for (const destId of Array.from(session.procs.keys())) stopDestination(session, destId);
+  killAllFeedProcs(session);
   await finalizeArchive(session);
   sessions.delete(session.id);
   sessionStore.remove(session.id);
+  finalizeSessionUsage(session);
   console.log(`Relay session ${session.id} destroyed`);
+};
+
+/**
+ * Report one finished session's metered usage to the account API so
+ * it lands in the durable per-customer ledger
+ * (POST /api/cloud-v2/relay-usage). Best-effort and never blocking:
+ * the relay never holds a destroy (or a reaper sweep) on a billing
+ * call, and the JSONL ledger below is the durable fallback when the
+ * report fails.
+ */
+const reportUsageToAccountApi = async (authToken, record) => {
+  const response = await fetch(`${authBase}/api/cloud-v2/relay-usage`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${authToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify(record),
+  });
+  if (!response.ok) {
+    throw new Error(`Relay usage report failed: ${response.status}`);
+  }
+};
+
+/** Close a session's meter and persist the record (item 16). A
+ *  session that consumed nothing leaves no ledger line. */
+const finalizeSessionUsage = (session) => {
+  let record;
+  try {
+    record = session.meter.snapshot();
+    record.estimatedCost = estimateUsageCost(record);
+    record.sharedEncode = sharedEncodeEnabled;
+    record.encoder = session.encoderUsed || null;
+    if (session.reapedReason) record.reapedReason = session.reapedReason;
+  } catch (error) {
+    console.warn(`Relay session ${session.id}: usage snapshot failed:`, error.message);
+    return;
+  }
+  if (!hasBillableUsage(record)) return;
+  try {
+    fs.appendFileSync(usageLedgerPath, `${JSON.stringify(record)}\n`);
+  } catch (error) {
+    console.warn(`Relay usage ledger write failed (${usageLedgerPath}):`, error.message);
+  }
+  if (session.authToken) {
+    reportUsageToAccountApi(session.authToken, record).catch((error) => {
+      console.warn(`Relay session ${session.id}: usage report failed (ledger kept):`, error.message);
+    });
+  }
+};
+
+/** Abandoned-worker sweep (item 16): destroy sessions the reaper
+ *  policy condemns — never attached, ingest-idle, standby-abandoned,
+ *  or past the lifetime cap. Live broadcasts are never candidates. */
+const sweepAbandonedSessions = async () => {
+  const now = Date.now();
+  for (const session of [...sessions.values()]) {
+    const verdict = assessSession(
+      {
+        createdAt: session.createdAt,
+        hadConnection: session.hadConnection,
+        hasSocket: Boolean(session.ws),
+        lastIngestAt: session.lastIngestAt,
+        standbyActive: session.standbyActive,
+        standbySince: session.standbySince,
+        liveProcCount: session.procs.size + session.standbyProcs.size,
+      },
+      now,
+      reaperPolicy,
+    );
+    if (verdict.action !== 'terminate') continue;
+    console.log(
+      `Relay session ${session.id} reaped (${verdict.reason}); terminating abandoned worker.`,
+    );
+    session.reapedReason = verdict.reason;
+    try {
+      await destroySession(session);
+    } catch (error) {
+      console.error(`Relay reaper could not destroy ${session.id}:`, error.message);
+    }
+  }
 };
 
 /** Server-side write backpressure: a destination FFmpeg process whose
  *  stdin buffer is full is not fed further chunks — they are dropped and
  *  counted instead of queueing unboundedly in memory. */
 const SERVER_WRITE_HIGH_WATERMARK = 8 * 1024 * 1024;
+/** Largest accepted WebSocket text (JSON control) message: control
+ *  messages are small; anything larger is a protocol violation. Binary
+ *  media chunks are bounded separately by the ws maxPayload (16 MB). */
+const MAX_TEXT_MESSAGE_BYTES = 64 * 1024;
+
+/** Liveness: ping every 30s, terminate sockets that miss two pongs. */
+const heartbeat = createHeartbeat(wss, { intervalMs: 30_000, missedPongs: 2 });
 
 wss.on('connection', (ws, req) => {
+  heartbeat.track(ws);
+  const ip = clientIp(req);
+  const connectLimit = wsConnectLimiter.hit(`ip:${ip}`);
+  if (!connectLimit.allowed) {
+    audit('relay.ws_rate_limited', { ip, resetInMs: connectLimit.resetInMs });
+    ws.close(4408, 'Too many connection attempts');
+    return;
+  }
+
   const origin = String(req.headers.origin || '');
   if (origin && !allowedOrigins.has(origin)) {
     ws.close(1008, 'Origin not allowed');
@@ -1356,12 +1963,16 @@ wss.on('connection', (ws, req) => {
   }, 10000);
 
   // Ticket path: the single-use ticket minted by POST
-  // /api/broadcast/sessions authenticates at attach time.
+  // /api/broadcast/sessions authenticates at attach time. The ticket may
+  // arrive in the query string (older clients) or in the first `auth`
+  // message (current clients — preferred, so the ticket never lands in
+  // proxy access logs as part of the URL).
   const ticket = parsed.searchParams.get('ticket') || '';
   if (ticket) {
     const uid = sessionStore.verifyTicket(sessionId, ticket);
     if (!uid) {
       clearTimeout(authTimer);
+      audit('relay.auth_failed', { ip, sessionId, reason: 'invalid_ticket_query' });
       ws.close(4401, 'Invalid or expired connection ticket');
       return;
     }
@@ -1373,16 +1984,34 @@ wss.on('connection', (ws, req) => {
       // Pre-auth: the only acceptable message is the auth handshake.
       // Binary and anything else is dropped; a wrong token closes the socket.
       if (isBinary) return;
+      if (data.length > MAX_TEXT_MESSAGE_BYTES) {
+        ws.close(1009, 'Message too large');
+        return;
+      }
       let msg;
       try { msg = JSON.parse(data.toString()); } catch { return; }
       if (msg.type !== 'auth') {
         ws.close(4401, 'Authentication required');
         return;
       }
+      // Message ticket: same single-use ticket, carried in the encrypted
+      // frame instead of the URL query string.
+      const messageTicket = String(msg.ticket || '');
+      if (messageTicket) {
+        const uid = sessionStore.verifyTicket(sessionId, messageTicket);
+        if (!uid) {
+          audit('relay.auth_failed', { ip, sessionId, reason: 'invalid_ticket_message' });
+          ws.close(4401, 'Invalid or expired connection ticket');
+          return;
+        }
+        attach(uid, null);
+        return;
+      }
       const token = String(msg.token || '');
       const auth = await verifyToken(token);
       const record = sessionStore.get(sessionId);
       if (!auth || !record || record.ownerUid !== auth.uid) {
+        audit('relay.auth_failed', { ip, sessionId, reason: 'invalid_token' });
         ws.close(4401, 'Authentication failed');
         return;
       }
@@ -1392,9 +2021,16 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    if (!isBinary && data.length > MAX_TEXT_MESSAGE_BYTES) {
+      ws.close(1009, 'Message too large');
+      return;
+    }
+
     if (isBinary) {
       if (!session.authenticated || session.ws !== ws) return;
       session.bytesReceived += data.length;
+      session.meter.addIngest(data.length);
+      session.lastIngestAt = Date.now();
       if (session.awaitingInit || !session.initSegment) {
         // First chunk of a (re)started encoder: the new init segment +
         // keyframe. It becomes the segment late-joining processes get.
@@ -1405,20 +2041,34 @@ wss.on('connection', (ws, req) => {
       // Instant-replay buffer: bounded ring of recent chunks (never the
       // archive — clips cut from here cannot interrupt the broadcast).
       session.replayBuffer.push(data, Date.now());
-      for (const proc of session.procs.values()) {
+      // Fan-out: one write per encode process, never one per destination
+      // mapping — in shared-encode mode several destinations share one
+      // process, and writing the chunk once per mapping would feed it
+      // N times. Egress is still counted per destination: every RTMP
+      // output carries the full stream.
+      const feedTargets = sharedEncodeEnabled
+        ? [...session.groups.values()].map((record) => ({
+            proc: record.proc,
+            destIds: [...record.destIds],
+          }))
+        : [...session.procs.entries()].map(([destId, proc]) => ({ proc, destIds: [destId] }));
+      for (const { proc, destIds } of feedTargets) {
         if (!proc.stdin.writable) continue;
         if (proc.stdin.writableLength > SERVER_WRITE_HIGH_WATERMARK) {
           session.droppedChunks++;
+          session.meter.addDroppedChunks(1);
           if (session.droppedChunks % 50 === 0) {
             send(session, { type: 'backpressure', droppedChunks: session.droppedChunks });
           }
           continue;
         }
         proc.stdin.write(data);
+        for (const destId of destIds) session.meter.addEgress(destId, data.length);
       }
       if (session.recordingProc?.stdin?.writable) {
         if (session.recordingProc.stdin.writableLength <= SERVER_WRITE_HIGH_WATERMARK) {
           session.recordingProc.stdin.write(data);
+          session.meter.addRecordingBytes(data.length);
         }
       }
       return;
@@ -1428,22 +2078,35 @@ wss.on('connection', (ws, req) => {
     try { msg = JSON.parse(data.toString()); } catch { return; }
 
     if (msg.type === 'start' || msg.type === 'update_destinations') {
-      const next = Array.isArray(msg.destinations) ? msg.destinations : [];
-      const nextIds = new Set(next.map((dest) => dest.id));
-      for (const existingId of Array.from(session.destinations.keys())) {
-        if (!nextIds.has(existingId)) stopDestination(session, existingId);
+      const requested = Array.isArray(msg.destinations) ? msg.destinations : [];
+      // Server-side plan enforcement: the client-side limit in
+      // services/streamEnforcement.ts is UX only. Anything above the
+      // plan cap is rejected here and never gets an FFmpeg process.
+      const { allowed, rejected } = splitDestinationsByPlan(requested, session.plan);
+      for (const { dest, reason } of rejected) {
+        send(session, { type: 'destination_error', destId: dest?.id, message: reason });
       }
-      for (const dest of next) {
-        const prev = session.destinations.get(dest.id);
-        const changed = !prev || prev.streamKey !== dest.streamKey || prev.serverUrl !== dest.serverUrl;
-        session.destinations.set(dest.id, dest);
-        if (changed && session.procs.has(dest.id)) {
-          // stopDestination drops the destination record; re-add it —
-          // the destination is still part of this broadcast.
-          stopDestination(session, dest.id);
-          session.destinations.set(dest.id, dest);
+      const next = allowed;
+      if (sharedEncodeEnabled) {
+        // Group-level sync: unchanged groups keep their encodes running.
+        void syncDestinationGroups(session, next);
+      } else {
+        const nextIds = new Set(next.map((dest) => dest.id));
+        for (const existingId of Array.from(session.destinations.keys())) {
+          if (!nextIds.has(existingId)) stopDestination(session, existingId);
         }
-        if (!session.procs.has(dest.id)) spawnDestination(session, dest);
+        for (const dest of next) {
+          const prev = session.destinations.get(dest.id);
+          const changed = !prev || prev.streamKey !== dest.streamKey || prev.serverUrl !== dest.serverUrl;
+          session.destinations.set(dest.id, dest);
+          if (changed && session.procs.has(dest.id)) {
+            // stopDestination drops the destination record; re-add it —
+            // the destination is still part of this broadcast.
+            stopDestination(session, dest.id);
+            session.destinations.set(dest.id, dest);
+          }
+          if (!session.procs.has(dest.id)) void spawnDestination(session, dest);
+        }
       }
       if (msg.type === 'start') startArchive(session);
       send(session, { type: 'destinations_updated', count: session.destinations.size });
@@ -1457,22 +2120,41 @@ wss.on('connection', (ws, req) => {
       stopStandby(session);
       session.initSegment = null;
       session.awaitingInit = true;
-      for (const dest of Array.from(session.destinations.values())) {
-        killFeedProc(session, dest.id);
-        spawnDestination(session, dest);
+      if (sharedEncodeEnabled) {
+        // One kill + one spawn per group, not per destination: the
+        // per-destination loop would churn a shared encode N times.
+        const groups = groupDestinationsForSharedEncode([...session.destinations.values()]);
+        for (const group of groups) killGroupProc(session, group.key);
+        for (const group of groups) void spawnGroup(session, group);
+      } else {
+        for (const dest of Array.from(session.destinations.values())) {
+          killFeedProc(session, dest.id);
+          void spawnDestination(session, dest);
+        }
       }
       rotateArchive(session);
       send(session, { type: 'resumed' });
     } else if (msg.type === 'retry_destination') {
       const dest = session.destinations.get(msg.destId);
       if (dest) {
-        stopDestination(session, msg.destId);
-        session.destinations.set(dest.id, dest);
-        spawnDestination(session, dest);
+        if (sharedEncodeEnabled) {
+          void respawnDestinationGroup(session, dest.id);
+        } else {
+          stopDestination(session, msg.destId);
+          session.destinations.set(dest.id, dest);
+          void spawnDestination(session, dest);
+        }
       }
     } else if (msg.type === 'create_clip') {
       // Instant replay: cut a clip from the replay buffer without
-      // interrupting the broadcast or the cloud archive.
+      // interrupting the broadcast or the cloud archive. One clip at a
+      // time per session — each one spawns an FFmpeg transcode + upload,
+      // so concurrent requests are refused instead of queued.
+      if (session.clipInFlight) {
+        send(session, { type: 'replay_clip_error', message: 'A replay clip is already being created.' });
+        return;
+      }
+      session.clipInFlight = true;
       try {
         const clip = await createReplayClip(session, {
           startSecondsAgo: msg.startSecondsAgo,
@@ -1489,6 +2171,8 @@ wss.on('connection', (ws, req) => {
         });
       } catch (error) {
         send(session, { type: 'replay_clip_error', message: error.message });
+      } finally {
+        session.clipInFlight = false;
       }
     } else if (msg.type === 'recovered_registered') {
       // The client registered crash-recovered recordings with its own
@@ -1525,7 +2209,7 @@ wss.on('connection', (ws, req) => {
     // reconnects (short delay so a sub-second blip never swaps the feed),
     // and hold the session for the full reconnect grace period.
     if (session.procs.size > 0 && !session.standbyActive && !session.standbyTimer) {
-      session.standbyTimer = setTimeout(() => startStandby(session), standbyDelayMs);
+      session.standbyTimer = setTimeout(() => void startStandby(session), standbyDelayMs);
     }
     session.cleanupTimer = setTimeout(() => void destroySession(session), graceMs);
     console.log(`Relay session ${session.id} detached; holding RTMP outputs for ${graceMs}ms`);
@@ -1547,8 +2231,13 @@ await recoverOrphanedRecordings().catch((error) => {
   console.error('Crash recovery sweep failed:', error);
 });
 
+// Abandoned-worker sweep (item 16). Unref'd so it never holds the
+// process open on its own.
+const reaperTimer = setInterval(() => void sweepAbandonedSessions(), reaperSweepMs);
+if (typeof reaperTimer.unref === 'function') reaperTimer.unref();
+
 server.listen(port, '0.0.0.0', () => {
   console.log(
-    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; standbyDelay=${standbyDelayMs}ms; cloudDvr=${isS3Enabled}; replayBuffer=${replayBufferSeconds}s`,
+    `ChatScream resilient relay listening on 0.0.0.0:${port}; grace=${graceMs}ms; standbyDelay=${standbyDelayMs}ms; cloudDvr=${isS3Enabled}; replayBuffer=${replayBufferSeconds}s; sharedEncode=${sharedEncodeEnabled}; hwEncoder=${hwEncoderPreference}; reaperSweep=${reaperSweepMs}ms`,
   );
 });

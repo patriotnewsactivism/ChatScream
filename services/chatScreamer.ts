@@ -32,6 +32,12 @@ export interface ScreamSettings {
   alertPosition: 'top' | 'center' | 'bottom';
   showAmount: boolean;
   profanityFilter: boolean;
+  /** Alert intensity scales duration, volume, and animation punch. */
+  alertIntensity: 'calm' | 'standard' | 'high';
+  /** 'auto' airs paid screams on arrival; 'review' holds them for the director. */
+  moderationMode: 'auto' | 'review';
+  /** Emergency mute: while true, no alert airs or sounds, even approved ones. */
+  emergencyMuted: boolean;
 }
 
 export const DEFAULT_SCREAM_SETTINGS: ScreamSettings = {
@@ -52,6 +58,44 @@ export const DEFAULT_SCREAM_SETTINGS: ScreamSettings = {
   alertPosition: 'center',
   showAmount: true,
   profanityFilter: true,
+  alertIntensity: 'standard',
+  moderationMode: 'auto',
+  emergencyMuted: false,
+};
+
+/**
+ * Scale a scream alert's effects to the creator's chosen intensity.
+ * Returns a new alert (the tier id, amount, and donor are unchanged);
+ * only the presentation effects are scaled.
+ *
+ * - calm: shorter, quieter, no fullscreen/shake — a bad night stays watchable.
+ * - standard: the tier as configured.
+ * - high: longer, louder, one step up the animation/overlay ladder.
+ */
+export const applyAlertIntensity = (
+  alert: ScreamAlert,
+  intensity: ScreamSettings['alertIntensity'],
+): ScreamAlert => {
+  if (intensity === 'standard') return alert;
+  const effects = { ...alert.tier.effects };
+
+  if (intensity === 'calm') {
+    effects.duration = Math.max(3, Math.round(effects.duration * 0.6));
+    effects.volume = Math.round(effects.volume * 0.5);
+    if (effects.animation === 'explode') effects.animation = 'bounce';
+    else if (effects.animation === 'shake') effects.animation = 'fade';
+    if (effects.overlay === 'fullscreen') effects.overlay = 'medium';
+    else if (effects.overlay === 'large') effects.overlay = 'medium';
+  } else {
+    effects.duration = Math.min(30, Math.round(effects.duration * 1.5));
+    effects.volume = Math.min(100, Math.round(effects.volume * 1.25));
+    if (effects.animation === 'fade') effects.animation = 'bounce';
+    else if (effects.animation === 'bounce') effects.animation = 'shake';
+    if (effects.overlay === 'small') effects.overlay = 'medium';
+    else if (effects.overlay === 'medium') effects.overlay = 'large';
+  }
+
+  return { ...alert, tier: { ...alert.tier, effects } };
 };
 
 // Create a new scream alert from donation

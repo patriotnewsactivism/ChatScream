@@ -211,10 +211,13 @@ describe('DestinationRouter (item 4)', () => {
     expect(router.getBroadcastStatus().sessionOwnership).toBe('server');
   });
 
-  it('starts with a server-owned session + ticket in the socket URL', async () => {
+  it('starts with a server-owned session + ticket in the first auth message (never in the URL)', async () => {
     const { ws } = await startLive([makeDest('d1')]);
     expect(ws.url).toContain('session=relay_test_1');
-    expect(ws.url).toContain('ticket=ticket-2');
+    expect(ws.url).not.toContain('ticket=');
+    // The single-use ticket travels in the first auth message, not the
+    // query string, so it never lands in proxy access logs.
+    expect(ws.sentJson()[0]).toEqual({ type: 'auth', ticket: 'ticket-2' });
     const sessionCall = fetchMock.mock.calls[0];
     expect(sessionCall[0]).toContain('/api/broadcast/sessions');
     expect(sessionCall[1].headers.authorization).toBe('Bearer test-token');
