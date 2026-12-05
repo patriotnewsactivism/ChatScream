@@ -34,6 +34,7 @@ import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useScenes } from './hooks/useScenes';
 import { sourceRegistry } from './services/sourceRegistry';
+import { setNativeBroadcastLive } from './services/nativeBridge';
 import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
 import ProgramPreview from './components/ProgramPreview';
 import DirectorMode from './components/DirectorMode';
@@ -1150,6 +1151,9 @@ const App: FC = () => {
   useEffect(() => {
     if (appState.isStreaming && !prevStreaming.current) {
       streamTranscript.startCapture();
+      // Native Android container (Phase 2 item 8): keep the broadcast
+      // alive with a foreground service while live. No-op on web.
+      void setNativeBroadcastLive(true);
       if (captionsOn) streamTranscript.clearTranscript();
 
       // Start live chat aggregation — fetch credentials from server
@@ -1197,6 +1201,9 @@ const App: FC = () => {
       }
     } else if (!appState.isStreaming && prevStreaming.current) {
       streamTranscript.stopCapture();
+      // Native Android container (Phase 2 item 8): release the
+      // broadcast foreground service. No-op on web.
+      void setNativeBroadcastLive(false);
       // Stop chat aggregation
       chatAggregator.stop();
       if (typeof (prevStreaming as any)._unsubscribeChat === 'function') {

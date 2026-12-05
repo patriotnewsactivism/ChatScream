@@ -14,6 +14,7 @@ import PWAUpdateBanner from './components/PWAUpdateBanner';
 import OfflineIndicator from './components/OfflineIndicator';
 import { registerServiceWorker, requestPersistentStorage, subscribeBroadcastLive } from './services/pwa';
 import RecordingLibraryShortcut from './components/RecordingLibraryShortcut';
+import { initNativeBridge } from './services/nativeBridge';
 
 const Studio = lazy(() => import('./App'));
 const CreatorDashboard = lazy(() => import('./pages/CreatorDashboard'));
@@ -162,6 +163,13 @@ const App: React.FC = () => {
       unregister();
       unsubscribeLive();
     };
+  }, []);
+
+  // Native Android container (Phase 2 item 8): warm the native bridge
+  // once at startup — capability probe (encoders, thermal, cameras).
+  // No-op on web.
+  useEffect(() => {
+    void initNativeBridge();
   }, []);
 
   return (
