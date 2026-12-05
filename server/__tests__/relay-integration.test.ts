@@ -351,6 +351,9 @@ const startRelay = async () => {
       RELAY_STANDBY_DELAY_MS: '300',
       RELAY_RECORDING_TMP_DIR: tmpDir,
       CORS_ORIGINS: 'http://localhost',
+      // The fake RTMP server listens on 127.0.0.1: the relay's SSRF guard
+      // blocks loopback destinations unless this dev/test flag is set.
+      RELAY_ALLOW_PRIVATE_RTMP: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

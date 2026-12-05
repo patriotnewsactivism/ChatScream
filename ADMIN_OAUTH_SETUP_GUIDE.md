@@ -29,6 +29,50 @@ If you just want to stream immediately without OAuth setup:
 - **Twitch**: `rtmp://live.twitch.tv/app/`
 - **Facebook**: `rtmps://live-api-s.facebook.com:443/rtmp/`
 - **TikTok**: `rtmp://push.tiktokv.com/live/`
+- **Kick**: `rtmps://fa723fc1b171.global-contribute.live-video.net:443/app/`
+- **Rumble**: `rtmp://live-ingest.rumble.com/live/`
+- **LinkedIn / Instagram / X**: no stable default — each broadcast issues its own RTMP URL + key, paste both.
+- **Custom RTMP**: any `rtmp://` or `rtmps://` server URL + key.
+- **SRT gateway**: a full `srt://host:port?streamid=<id>&mode=caller` URL, passed to FFmpeg unchanged.
+
+The canonical list lives in `shared/destinationCatalog.js` — the UI, the
+preflight checks, and the relay all read it, so update it there, never in a
+second copy.
+
+## 📡 Multistreaming destination lifecycle (Phase 4, item 17)
+
+Every destination gets the same lifecycle: connect → token refresh →
+stream-key fetch → preflight → go live → per-destination error reporting.
+
+- **Server endpoints** (`server/app.js`): `POST /api/oauth/exchange`,
+  `POST /api/oauth/refresh`, `GET /api/oauth/platforms`,
+  `POST /api/oauth/stream-key`, `POST /api/oauth/channels`,
+  `POST /api/oauth/disconnect`, `POST /api/oauth/revoke`,
+  `GET /api/destinations/facebook/pages`,
+  `POST /api/destinations/facebook/create-live`,
+  `GET /api/destinations/twitch/stream-key`,
+  `POST /api/destinations/youtube/prepare-broadcast`,
+  `POST /api/destinations/preflight`. All act only on the caller's own
+  connected accounts — a `userId` in the request is ignored.
+- **Client preflight** (`services/destinations/destinationPreflight.ts`):
+  URL shape, stream key, token freshness, duplicate platforms. Runs in
+  `RTMPSender.connect()` before any pipeline or socket work; the server
+  preflight additionally TCP-probes the ingest host
+  (`server/destinationPreflight.js`).
+- **Stream keys** are resolved at broadcast start for OAuth destinations
+  still carrying the `oauth-linked` placeholder; the server refreshes the
+  stored access token while fetching, so token refresh happens on use.
+- **Per-destination status** (what is fully wired vs what needs a real
+  account or platform approval): YouTube — OAuth + stream key + broadcast
+  preparation; Facebook — OAuth + Page picker + LiveVideo creation
+  (Page-only, needs Meta App Review); Twitch — OAuth + stream key + IRC
+  chat; TikTok — manual RTMP key now, OAuth connect needs an approved LIVE
+  integration; Kick / Rumble — manual RTMP key from the creator dashboard;
+  LinkedIn / Instagram — manual per-broadcast RTMP URL + key, account must
+  be approved for live; Custom RTMP/RTMPS — manual; SRT — your own gateway
+  URL, passed through unchanged. No integration is claimed live without
+  credentials — see `shared/destinationCatalog.js` for the per-destination
+  approval and eligibility notes.
 
 ---
 

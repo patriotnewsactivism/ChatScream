@@ -7,6 +7,7 @@ import {
   endDurableCloudSession,
   getDurableCloudUsage,
   OVERAGE_RATES_CENTS_PER_HOUR,
+  recordRelaySession,
   resetDurableCloudUsage,
   startDurableCloudSession,
 } from "./cloudUsage.js";
@@ -132,6 +133,17 @@ router.get("/status", async (req, res, next) => {
       resetDate: usage.resetAt || null,
       activeSession: usage.activeCloudSession || null,
       destinationLimit: destinationsForPlan(plan),
+      // Relay usage (Assembly Bible Phase 4, item 16): metered
+      // bandwidth / encode / storage per customer, this period.
+      relay: {
+        sessions: Number(usage.relaySessionsCount || 0),
+        ingestBytes: Number(usage.relayIngestBytes || 0),
+        egressBytes: Number(usage.relayEgressBytes || 0),
+        encodeSeconds: Number(usage.relayEncodeSeconds || 0),
+        standbySeconds: Number(usage.relayStandbySeconds || 0),
+        recordingBytes: Number(usage.relayRecordingBytes || 0),
+        estimatedCostUsd: Number(usage.relayEstimatedCostUsd || 0),
+      },
       workerConfigured: isCloudWorkerConfigured(),
       workerState: reconciled.worker?.state || usage.activeCloudSession?.worker?.state || null,
       workerReconciled: reconciled.reconciled,
@@ -362,6 +374,42 @@ router.post("/sessions/end", async (req, res, next) => {
       message: result.ended
         ? `Session ended. Used ${result.minutesUsed} minute(s).`
         : "Cloud session could not be ended.",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/relay-usage", async (req, res, next) => {
+  try {
+    // Relay usage report (Assembly Bible Phase 4, item 16). The relay
+    // posts one finished session's metered record at destroy time,
+    // authenticated as the session owner (requireAuth on the mount
+    // resolves the bearer token). The record is sanitized and merged
+    // idempotently into the per-customer ledger; a retried report for
+    // the same session never double-counts.
+    const userId = req.auth.profile.uid;
+    const sessionId = String(req.body?.sessionId || "").trim();
+    if (!sessionId) {
+      res.status(400).json({ message: "sessionId is required." });
+      return;
+    }
+    const result = await recordRelaySession({ uid: userId, session: req.body || {} });
+    if (!result.recorded && result.reason === "user_not_found") {
+      res.status(404).json({ message: "User not found." });
+      return;
+    }
+    res.json({
+      recorded: result.recorded,
+      duplicate: result.duplicate === true,
+      relay: result.usage
+        ? {
+            sessions: Number(result.usage.relaySessionsCount || 0),
+            egressBytes: Number(result.usage.relayEgressBytes || 0),
+            encodeSeconds: Number(result.usage.relayEncodeSeconds || 0),
+            estimatedCostUsd: Number(result.usage.relayEstimatedCostUsd || 0),
+          }
+        : null,
     });
   } catch (error) {
     next(error);

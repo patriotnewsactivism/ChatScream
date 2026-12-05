@@ -3,6 +3,15 @@ import WebSocket, { WebSocketServer } from 'ws';
 import http from 'node:http';
 import app from './app.js';
 import { verifyDirectorToken } from './directorAuth.js';
+import { forwardCloudCommand } from './commercial/directorCloudBridge.js';
+import { broadcastStore } from './commercial/broadcastRouter.js';
+import { createBroadcastScheduler } from './commercial/broadcastScheduler.js';
+import {
+  startAutomatedBroadcast,
+  stopAutomatedBroadcast,
+} from './commercial/broadcastControl.js';
+import { createHeartbeat } from './services/wsHeartbeat.js';
+import { warnVaultUnconfigured } from './services/credentialVault.js';
 import {
   closeIdentityStorage,
   flushState,
@@ -10,6 +19,7 @@ import {
   initIdentityStorage,
   seedLeaderboard,
   setScreamBroadcaster,
+  setScreamQueuedBroadcaster,
 } from './store.js';
 
 // Validate a Bearer session token the same way requireAuth does (in-process:
@@ -39,6 +49,9 @@ const port = Number(process.env.PORT || 8787);
 const server = http.createServer(app);
 
 const wss = new WebSocketServer({ server, path: undefined });
+
+/** Liveness: ping every 30s, terminate sockets that miss two pongs. */
+const heartbeat = createHeartbeat(wss, { intervalMs: 30_000, missedPongs: 2 });
 
 // ── WebRTC Signaling rooms ────────────────────────────────────────────────
 // Room map: roomId → Set<WebSocket>
@@ -81,6 +94,16 @@ export const broadcastScream = (streamerUid, alert) => {
   });
 };
 
+/** Held-for-review alerts: the studio queues these for the director. */
+export const broadcastScreamQueued = (streamerUid, alert) => {
+  const room = screamRooms.get(streamerUid);
+  if (!room) return;
+  const raw = JSON.stringify({ type: 'scream_queued', alert });
+  room.forEach((client) => {
+    if (client.readyState === 1) client.send(raw);
+  });
+};
+
 const getRoom = (roomId) => {
   if (!signalingRooms.has(roomId)) signalingRooms.set(roomId, new Set());
   return signalingRooms.get(roomId);
@@ -96,6 +119,7 @@ const broadcast = (roomId, msg, exclude) => {
 };
 
 wss.on('connection', (ws, req) => {
+  heartbeat.track(ws);
   // Route /ws/signal/:roomId to the signaling handler.
   // NOTE: signaling rooms stay open by design — WebRTC guests join by room
   // link without an account, so the unguessable roomId is the invite secret.
@@ -171,6 +195,20 @@ wss.on('connection', (ws, req) => {
     console.log(`🎬 Director client joined room ${roomId} (${room.size} peers)`);
 
     ws.on('message', (data) => {
+      // Cloud production (item 15): when this room is bound to a cloud
+      // session, a worker command is forwarded to the worker as well as
+      // relayed to peers. The bridge no-ops for rooms with no cloud
+      // binding and for local-only commands.
+      try {
+        const parsed = JSON.parse(data.toString());
+        if (parsed?.type === 'director:command') {
+          forwardCloudCommand(roomId, parsed.command).catch((error) => {
+            console.error('[Director] Cloud command forward failed:', error?.message || error);
+          });
+        }
+      } catch {
+        // Non-JSON payloads are still relayed verbatim below.
+      }
       // Relay verbatim; command validation happens on the studio host.
       broadcastDirector(roomId, data.toString(), ws);
     });
@@ -245,11 +283,33 @@ wss.on('connection', (ws, req) => {
 
 // Wire the scream broadcaster so the Stripe webhook can push to WebSocket rooms
 setScreamBroadcaster(broadcastScream);
+setScreamQueuedBroadcaster(broadcastScreamQueued);
 
 const startServer = async () => {
   try {
+    warnVaultUnconfigured();
     const identityStorage = await initIdentityStorage();
     seedLeaderboard();
+    // Automated broadcasting (item 15): the scheduler fires due
+    // schedules from the durable broadcast store with no phone or
+    // computer connected. Disable with BROADCAST_SCHEDULER_ENABLED=false.
+    if (String(process.env.BROADCAST_SCHEDULER_ENABLED || 'true').toLowerCase() !== 'false') {
+      const scheduler = createBroadcastScheduler({
+        store: broadcastStore,
+        startBroadcast: ({ schedule, uid }) => startAutomatedBroadcast({ uid, schedule }),
+        stopBroadcast: ({ schedule, uid, sessionId }) =>
+          stopAutomatedBroadcast({ uid, sessionId: sessionId || schedule.sessionId }),
+        onEvent: (event) => {
+          if (event.type === 'schedule-failed' || event.type === 'schedule-stop-failed') {
+            console.error(`[Broadcast scheduler] ${event.type} for ${event.scheduleId}:`, event.error);
+          } else {
+            console.log(`[Broadcast scheduler] ${event.type} for ${event.scheduleId}`);
+          }
+        },
+      });
+      scheduler.start();
+      console.log('[Broadcast scheduler] Automated broadcast scheduler started.');
+    }
     server.listen(port, '0.0.0.0', () => {
       console.log(
         `ChatScream API + WebSocket listening on http://0.0.0.0:${port} (identity: ${identityStorage})`,

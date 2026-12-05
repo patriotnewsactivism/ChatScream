@@ -2,6 +2,7 @@ import { Destination } from '../types';
 import { getCurrentSessionToken } from './backend';
 import { computeBackoffDelay, BROADCAST_RECONNECT_BACKOFF, DESTINATION_RETRY_BACKOFF } from './streaming/backoff';
 import { validateProgramStream } from './streaming/broadcastValidation';
+import { explainDestinationError } from './destinations/destinationErrors';
 
 export type RouterStatus = 'idle' | 'routing' | 'reconnecting' | 'error';
 export type DestinationStatus = 'offline' | 'connecting' | 'live' | 'error';
@@ -119,6 +120,11 @@ export class DestinationRouter {
   /** Chunks dropped under backpressure, per broadcast. */
   private droppedChunks = 0;
   private droppedBytes = 0;
+  /** Total bytes sent on the ingest socket this broadcast (item 16:
+   *  the client-side half of usage metering — the relay meters the
+   *  same stream server-side and the two should agree). */
+  private bytesSentTotal = 0;
+  private sessionStartedAtMs: number | null = null;
   /**
    * Target video bitrate for the broadcast encoder, bps (Assembly Bible
    * Phase 1, item 5). The MediaRecorder is created with this value; it
@@ -172,8 +178,10 @@ export class DestinationRouter {
   private buildRelayWsUrl() {
     const relay = this.getRelayBase().replace(/\/$/, '');
     const wsBase = relay.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+    // The connection ticket is NOT in the URL: it travels in the first
+    // `auth` message instead, so it never lands in proxy access logs.
+    // (The relay still accepts a query-string ticket from older clients.)
     const params = new URLSearchParams({ session: this.relaySessionId });
-    if (this.sessionTicket) params.set('ticket', this.sessionTicket);
     return `${wsBase}/ws/ingest?${params.toString()}`;
   }
 
@@ -226,7 +234,10 @@ export class DestinationRouter {
 
   private flushPendingChunks() {
     if (this.ws?.readyState !== WebSocket.OPEN || this.pendingChunks.length === 0) return;
-    for (const chunk of this.pendingChunks) this.ws.send(chunk);
+    for (const chunk of this.pendingChunks) {
+      this.ws.send(chunk);
+      this.bytesSentTotal += chunk.size;
+    }
     this.pendingChunks = [];
     this.pendingBytes = 0;
   }
@@ -270,7 +281,9 @@ export class DestinationRouter {
 
     const ws = new WebSocket(this.buildRelayWsUrl());
     this.ws = ws;
-    // Single-use ticket: never reuse it for a later reconnect.
+    // Single-use ticket: never reuse it for a later reconnect. Capture
+    // the value for the auth message, then clear the field.
+    const ticket = this.sessionTicket;
     this.sessionTicket = '';
 
     await new Promise<void>((resolve, reject) => {
@@ -294,8 +307,10 @@ export class DestinationRouter {
       };
 
       ws.onopen = () => {
-        // Ticket flow authenticates at attach; legacy flow sends the token.
-        if (!this.sessionTicketUsed) ws.send(JSON.stringify({ type: 'auth', token }));
+        // Ticket flow authenticates at attach with the ticket in the
+        // first message; legacy flow sends the bearer token.
+        if (this.sessionTicketUsed) ws.send(JSON.stringify({ type: 'auth', ticket }));
+        else ws.send(JSON.stringify({ type: 'auth', token }));
       };
 
       ws.onerror = () => {
@@ -323,6 +338,9 @@ export class DestinationRouter {
                 streamKey: d.streamKey,
                 platform: d.platform,
                 name: d.name,
+                // Item 16: format override for the relay's shared-encode
+                // grouping; absent means the platform default.
+                ...(d.format ? { format: d.format } : {}),
               })),
             }));
             if (resuming && msg.standbyActive) {
@@ -370,7 +388,15 @@ export class DestinationRouter {
       const conn = this.activeConnections.get(msg.destId);
       if (conn) {
         conn.status = 'error';
-        conn.error = msg.message || 'Connection failed';
+        // Relay errors arrive as raw FFmpeg lines; explain them in plain
+        // language with the fix, so the studio can show more than
+        // "Connection refused". The raw line stays inside the summary for
+        // unknown failures, so nothing is lost.
+        const explained = explainDestinationError(
+          conn.destination.platform,
+          msg.message || 'Connection failed',
+        );
+        conn.error = explained.fix ? `${explained.summary} ${explained.fix}` : explained.summary;
         // Per-destination isolation: only this destination retries. The
         // broadcast and every other destination keep running.
         if (conn.retryCount < conn.maxRetries && this.ws?.readyState === WebSocket.OPEN) {
@@ -460,6 +486,7 @@ export class DestinationRouter {
         }
         try {
           this.ws.send(evt.data);
+          this.bytesSentTotal += evt.data.size;
         } catch {
           this.queuePendingChunk(evt.data);
         }
@@ -631,6 +658,8 @@ export class DestinationRouter {
     this.destinations = enabled;
     this.droppedChunks = 0;
     this.droppedBytes = 0;
+    this.bytesSentTotal = 0;
+    this.sessionStartedAtMs = Date.now();
 
     const created = await this.createServerSession(options.rejoinSessionId);
     this.relaySessionId = created.sessionId;
@@ -670,6 +699,13 @@ export class DestinationRouter {
     return this.activeConnections.get(destId)?.status ?? 'offline';
   }
 
+  /** Human-readable error for one destination (null when it has none).
+   *  Already enriched by explainDestinationError — plain language plus the
+   *  fix — not the raw FFmpeg line. */
+  public getDestinationError(destId: string): string | null {
+    return this.activeConnections.get(destId)?.error ?? null;
+  }
+
   public async disconnectAll(): Promise<void> {
     this.intentionalDisconnect = true;
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
@@ -689,6 +725,8 @@ export class DestinationRouter {
     this.sessionTicketUsed = false;
     this.everAuthenticated = false;
     this.reconnectAttempts = 0;
+    this.bytesSentTotal = 0;
+    this.sessionStartedAtMs = null;
     this.status = 'idle';
     this.emitBroadcastStatus(true);
   }
@@ -726,6 +764,7 @@ export class DestinationRouter {
         streamKey: d.streamKey,
         platform: d.platform,
         name: d.name,
+        ...(d.format ? { format: d.format } : {}),
       })),
     }));
   }
@@ -753,7 +792,27 @@ export class DestinationRouter {
       socketBufferedBytes: this.ws?.bufferedAmount ?? 0,
       droppedChunks: this.droppedChunks,
       droppedBytes: this.droppedBytes,
+      /** Total bytes sent on the ingest socket this broadcast. */
+      bytesSent: this.bytesSentTotal,
       error: values.some((c) => c.status === 'error') ? 1 : 0,
+    };
+  }
+
+  /**
+   * Client-side usage snapshot for cost metering (item 16). The relay
+   * meters the same session server-side; this is the director-side
+   * view (ingest bytes + encoder bitrate + drops), for live cost
+   * display and for reconciling against the relay's record.
+   */
+  public getUsageSnapshot() {
+    return {
+      sessionId: this.relaySessionId,
+      startedAtMs: this.sessionStartedAtMs,
+      bytesSent: this.bytesSentTotal,
+      bitrateBps: this.videoBitsPerSecond,
+      droppedChunks: this.droppedChunks,
+      droppedBytes: this.droppedBytes,
+      bufferedBytes: this.pendingBytes,
     };
   }
 }

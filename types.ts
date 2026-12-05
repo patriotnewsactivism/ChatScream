@@ -39,6 +39,19 @@ export interface Destination {
   status: 'offline' | 'connecting' | 'live' | 'error';
   liveChatId?: string;
   liveVideoId?: string;
+  /**
+   * Optional format override for the relay's shared-encode grouping
+   * (Assembly Bible Phase 4, item 16). When absent the relay uses the
+   * platform default; a destination that declares a different codec
+   * or a lower bitrate cap gets its own encode instead of sharing.
+   */
+  format?: {
+    videoCodec?: string;
+    audioCodec?: string;
+    container?: string;
+    /** Maximum video bitrate this ingest accepts, kbps. */
+    maxVideoBitrateKbps?: number;
+  };
 }
 
 export interface StreamConfig {

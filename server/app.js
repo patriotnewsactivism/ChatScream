@@ -43,6 +43,8 @@ import {
   setCloudUsage,
   setConfig,
   setConnectedPlatform,
+  removeConnectedPlatform,
+  getConnectedPlatform,
   addMediaAsset,
   listSchedules,
   getSchedule,
@@ -66,6 +68,7 @@ import {
   verifyGuestInviteToken,
 } from './services/guestInvites.js';
 import { getIceServers } from './services/rtcConfig.js';
+import { audit } from './services/auditLog.js';
 import {
   analyzeStreamContentWithAi,
   generateChatResponseWithAi,
@@ -75,6 +78,7 @@ import {
   moderateMessageWithAi,
 } from './ai.js';
 import commercialRouter from './commercial/router.js';
+import broadcastRouter from './commercial/broadcastRouter.js';
 import publicCommercialRouter from './commercial/publicRouter.js';
 import aiModeratorRouter from './aiModerator/router.js';
 import {
@@ -99,6 +103,7 @@ import {
   getFacebookGraphBaseUrl,
   normalizeFacebookGraphApiVersion,
 } from '../shared/facebookOAuth.js';
+import { preflightDestinations } from './destinationPreflight.js';
 
 const FACEBOOK_GRAPH_API_VERSION = normalizeFacebookGraphApiVersion(
   process.env.FACEBOOK_GRAPH_API_VERSION,
@@ -373,6 +378,7 @@ app.post(
 
 app.use('/api/public/commercial', publicCommercialRouter);
 app.use('/api/cloud-v2', requireAuth, commercialRouter);
+app.use('/api/broadcast-v1', requireAuth, broadcastRouter);
 app.use('/api/ai-moderator', rateLimiter(60), requireAuth, aiModeratorRouter);
 app.use('/api/internal-studio/ingress', rateLimiter(60), internalStudioIngressRouter);
 app.use('/api/internal-studio/admin', rateLimiter(60), requireAuth, internalStudioAdminRouter);
@@ -437,6 +443,34 @@ app.use(
         } catch (err) {
           console.error('Failed to load billing router:', err);
           return res.status(500).json({ message: 'Billing is not available' });
+        }
+      }
+      return router(req, res, next);
+    };
+  })(),
+);
+
+// ── Chat Screamer director queue (item 20) ───────────────────────────────
+// Owner-only moderation of held alerts + emergency mute + mode. The
+// broadcast callback pushes approved alerts to the streamer's scream room.
+app.use(
+  '/api/scream',
+  (() => {
+    let router = null;
+    return async (req, res, next) => {
+      if (!router) {
+        try {
+          const { createScreamRouter } = await import('./screamRoutes.js');
+          const { broadcastScreamAlert } = await import('./store.js');
+          router = createScreamRouter({
+            requireAuth,
+            getUserByUid,
+            putUser,
+            broadcastAlert: broadcastScreamAlert,
+          });
+        } catch (err) {
+          console.error('Failed to load scream router:', err);
+          return res.status(500).json({ message: 'Scream queue is not available' });
         }
       }
       return router(req, res, next);
@@ -1095,9 +1129,11 @@ const requestYouTubeTokenExchange = async ({ code, redirectUri }) => {
   const payload = await parseJsonResponse(response);
 
   if (!response.ok) {
-    console.error('YouTube token exchange failed:', JSON.stringify(payload));
+    // Log only the error fields: the full payload can carry tokens or
+    // other sensitive values and must never land in logs.
     const googleError = payload?.error || '';
     const googleDesc = payload?.error_description || '';
+    console.error('YouTube token exchange failed:', googleError, googleDesc);
     const message = googleDesc || googleError || 'Failed to exchange YouTube OAuth code.';
     const status = String(googleError).toLowerCase() === 'invalid_grant' ? 400 : 502;
     throw createHttpError(status, `${message} (${googleError})`, payload);
@@ -1260,16 +1296,25 @@ const createYouTubeStream = async (accessToken) => {
   });
 };
 
+const listYouTubeChannels = async (accessToken) => {
+  const payload = await youtubeApiRequest({
+    accessToken,
+    pathName: 'channels',
+    query: {
+      part: 'id,snippet',
+      mine: 'true',
+      maxResults: '50',
+    },
+  });
+  return parseYouTubeChannels(payload);
+};
+
 const getConnectedYouTubeAccount = async (uid) => {
-  const record = await getUserByUid(uid);
-  if (!record) {
-    throw createHttpError(404, 'User not found.');
-  }
-  const youtube = record.profile?.connectedPlatforms?.youtube || null;
+  const youtube = await getConnectedPlatform(uid, 'youtube');
   if (!youtube) {
     throw createHttpError(400, 'YouTube account is not connected.');
   }
-  return { record, youtube };
+  return { youtube };
 };
 
 const refreshStoredYouTubeAccessToken = async (uid, youtubeAccount) => {
@@ -1311,6 +1356,412 @@ const executeWithYouTubeAccessToken = async (uid, handler) => {
     const refreshed = await refreshStoredYouTubeAccessToken(uid, activeAccount);
     return handler(refreshed.accessToken, refreshed);
   }
+};
+
+// ── Multistreaming destination OAuth lifecycle (Assembly Bible Phase 4,
+// item 17) ────────────────────────────────────────────────────────────────
+// The client (services/oauthService.ts) already calls these flows; the
+// server side was never wired, so every destination connect dead-ended in
+// a 404 at token exchange. These helpers complete the lifecycle for the
+// four OAuth platforms: code exchange, token refresh, stream-key fetch,
+// and revocation. Secrets stay server-side; only the summary (never
+// tokens or keys) is ever returned to the client.
+
+const DESTINATION_OAUTH_PLATFORMS = ['youtube', 'facebook', 'twitch', 'tiktok'];
+
+const getFacebookOAuthCredentials = () => ({
+  appId: String(process.env.FACEBOOK_APP_ID || '').trim(),
+  appSecret: String(process.env.FACEBOOK_APP_SECRET || '').trim(),
+});
+
+const getTwitchOAuthCredentials = () => ({
+  clientId: String(process.env.TWITCH_CLIENT_ID || '').trim(),
+  clientSecret: String(process.env.TWITCH_CLIENT_SECRET || '').trim(),
+});
+
+const getTikTokOAuthCredentials = () => ({
+  clientKey: String(process.env.TIKTOK_CLIENT_KEY || '').trim(),
+  clientSecret: String(process.env.TIKTOK_CLIENT_SECRET || '').trim(),
+});
+
+const getConnectedPlatformAccount = async (uid, platform) => {
+  const record = await getUserByUid(uid);
+  if (!record) throw createHttpError(404, 'User not found.');
+  const account = record.profile?.connectedPlatforms?.[platform] || null;
+  if (!account) {
+    throw createHttpError(
+      400,
+      `${platform} account is not connected. Connect the account first.`,
+    );
+  }
+  return { record, account };
+};
+
+/** Exchange an authorization code for tokens and store the connected
+ *  account. Returns the stored account value (tokens included — the caller
+ *  must strip them before responding). */
+const exchangeDestinationCode = async ({ platform, code, redirectUri }) => {
+  if (!code) throw createHttpError(400, 'Missing OAuth authorization code.');
+  if (!redirectUri) throw createHttpError(400, 'Missing OAuth redirect URI.');
+  const connectedAt = new Date().toISOString();
+
+  if (platform === 'youtube') {
+    const payload = await requestYouTubeTokenExchange({ code, redirectUri });
+    const accessToken = String(payload?.access_token || '').trim();
+    if (!accessToken) {
+      throw createHttpError(502, 'YouTube token exchange did not return an access token.');
+    }
+    const channels = await listYouTubeChannels(accessToken).catch(() => []);
+    const channel = channels[0] || null;
+    return {
+      accountId: channel?.id || '',
+      channelId: channel?.id || '',
+      accountName: channel?.name || 'YouTube',
+      channelName: channel?.name || '',
+      thumbnailUrl: channel?.thumbnailUrl,
+      accessToken,
+      refreshToken: String(payload?.refresh_token || '').trim(),
+      expiresAt: getExpiryFromSeconds(payload?.expires_in, 3600),
+      scope: String(payload?.scope || '').trim(),
+      connectedAt,
+    };
+  }
+
+  if (platform === 'facebook') {
+    const { appId, appSecret } = getFacebookOAuthCredentials();
+    if (!appId || !appSecret) {
+      throw createHttpError(
+        500,
+        'Facebook OAuth is not configured on this server. Add FACEBOOK_APP_ID and FACEBOOK_APP_SECRET.',
+      );
+    }
+    const shortTokenRes = await fetch(
+      `${FACEBOOK_TOKEN_ENDPOINT}?` +
+        new URLSearchParams({
+          client_id: appId,
+          client_secret: appSecret,
+          redirect_uri: redirectUri,
+          code,
+        }),
+    );
+    const shortToken = await parseJsonResponse(shortTokenRes);
+    if (!shortTokenRes.ok || !shortToken?.access_token) {
+      const message =
+        shortToken?.error?.message ||
+        shortToken?.error_description ||
+        'Facebook token exchange failed.';
+      throw createHttpError(502, message);
+    }
+    // Short-lived user tokens last hours; exchange for a ~60-day token so
+    // the connection survives between broadcasts.
+    const longTokenRes = await fetch(
+      `${FACEBOOK_TOKEN_ENDPOINT}?` +
+        new URLSearchParams({
+          grant_type: 'fb_exchange_token',
+          client_id: appId,
+          client_secret: appSecret,
+          fb_exchange_token: shortToken.access_token,
+        }),
+    );
+    const longToken = await parseJsonResponse(longTokenRes);
+    const accessToken = String(
+      (longTokenRes.ok && longToken?.access_token) || shortToken.access_token || '',
+    ).trim();
+    const expiresAt = getExpiryFromSeconds(
+      longTokenRes.ok ? longToken?.expires_in : shortToken?.expires_in,
+      60 * 24 * 60 * 60,
+    );
+    const meRes = await fetch(`${FACEBOOK_BASE_URL}/me?fields=id,name`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const me = await parseJsonResponse(meRes);
+    return {
+      accountId: String(me?.id || '').trim(),
+      accountName: String(me?.name || 'Facebook').trim(),
+      accessToken,
+      expiresAt,
+      tokenType: 'long-lived',
+      connectedAt,
+    };
+  }
+
+  if (platform === 'twitch') {
+    const { clientId, clientSecret } = getTwitchOAuthCredentials();
+    if (!clientId || !clientSecret) {
+      throw createHttpError(
+        500,
+        'Twitch OAuth is not configured on this server. Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.',
+      );
+    }
+    const tokenRes = await fetch('https://id.twitch.tv/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        grant_type: 'authorization_code',
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+    const token = await parseJsonResponse(tokenRes);
+    if (!tokenRes.ok || !token?.access_token) {
+      const message =
+        token?.message || token?.error_description || 'Twitch token exchange failed.';
+      throw createHttpError(502, message);
+    }
+    const usersRes = await fetch('https://api.twitch.tv/helix/users', {
+      headers: {
+        Authorization: `Bearer ${token.access_token}`,
+        'Client-Id': clientId,
+      },
+    });
+    const users = await parseJsonResponse(usersRes);
+    const user = Array.isArray(users?.data) ? users.data[0] : null;
+    return {
+      accountId: String(user?.id || '').trim(),
+      accountName: String(user?.display_name || user?.login || 'Twitch').trim(),
+      channelName: String(user?.login || '').trim(),
+      accessToken: String(token.access_token).trim(),
+      refreshToken: String(token?.refresh_token || '').trim(),
+      expiresAt: getExpiryFromSeconds(token?.expires_in, 3600),
+      scope: Array.isArray(token?.scope) ? token.scope.join(' ') : String(token?.scope || ''),
+      connectedAt,
+    };
+  }
+
+  if (platform === 'tiktok') {
+    const { clientKey, clientSecret } = getTikTokOAuthCredentials();
+    if (!clientKey || !clientSecret) {
+      throw createHttpError(
+        500,
+        'TikTok OAuth is not configured on this server. Add TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET.',
+      );
+    }
+    const tokenRes = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_key: clientKey,
+        client_secret: clientSecret,
+        code,
+        grant_type: 'authorization_code',
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+    const token = await parseJsonResponse(tokenRes);
+    if (!tokenRes.ok || !token?.access_token) {
+      const message =
+        token?.error?.message || token?.error_description || 'TikTok token exchange failed.';
+      throw createHttpError(502, message);
+    }
+    const accessToken = String(token.access_token).trim();
+    let displayName = 'TikTok';
+    try {
+      const infoRes = await fetch(
+        'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name',
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      const info = await parseJsonResponse(infoRes);
+      if (infoRes.ok && info?.data?.user?.display_name) {
+        displayName = String(info.data.user.display_name).trim();
+      }
+    } catch {
+      // Display name is cosmetic; the connection itself already succeeded.
+    }
+    return {
+      accountId: String(token?.open_id || '').trim(),
+      accountName: displayName,
+      accessToken,
+      refreshToken: String(token?.refresh_token || '').trim(),
+      expiresAt: getExpiryFromSeconds(token?.expires_in, 3600),
+      scope: String(token?.scope || '').trim(),
+      connectedAt,
+    };
+  }
+
+  throw createHttpError(501, `OAuth exchange is not supported for platform: ${platform}.`);
+};
+
+/** Refresh a stored account's access token in place. Returns the updated
+ *  stored account. Facebook has no refresh token: its long-lived token is
+ *  re-exchanged instead. */
+const refreshDestinationToken = async (uid, platform, account) => {
+  if (platform === 'youtube') {
+    return refreshStoredYouTubeAccessToken(uid, account);
+  }
+
+  if (platform === 'facebook') {
+    const { appId, appSecret } = getFacebookOAuthCredentials();
+    if (!appId || !appSecret) {
+      throw createHttpError(
+        500,
+        'Facebook OAuth is not configured on this server. Add FACEBOOK_APP_ID and FACEBOOK_APP_SECRET.',
+      );
+    }
+    if (!account?.accessToken) {
+      throw createHttpError(401, 'Facebook token missing. Reconnect your Facebook account.');
+    }
+    const res = await fetch(
+      `${FACEBOOK_TOKEN_ENDPOINT}?` +
+        new URLSearchParams({
+          grant_type: 'fb_exchange_token',
+          client_id: appId,
+          client_secret: appSecret,
+          fb_exchange_token: account.accessToken,
+        }),
+    );
+    const payload = await parseJsonResponse(res);
+    if (!res.ok || !payload?.access_token) {
+      throw createHttpError(
+        401,
+        payload?.error?.message || 'Facebook token could not be renewed. Reconnect your Facebook account.',
+      );
+    }
+    const next = {
+      ...account,
+      accessToken: String(payload.access_token).trim(),
+      expiresAt: getExpiryFromSeconds(payload?.expires_in, 60 * 24 * 60 * 60),
+    };
+    await setConnectedPlatform(uid, 'facebook', next);
+    return next;
+  }
+
+  if (platform === 'twitch') {
+    const { clientId, clientSecret } = getTwitchOAuthCredentials();
+    if (!clientId || !clientSecret) {
+      throw createHttpError(
+        500,
+        'Twitch OAuth is not configured on this server. Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.',
+      );
+    }
+    if (!account?.refreshToken) {
+      throw createHttpError(401, 'Twitch refresh token missing. Reconnect your Twitch account.');
+    }
+    const res = await fetch('https://id.twitch.tv/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: account.refreshToken,
+      }).toString(),
+    });
+    const payload = await parseJsonResponse(res);
+    if (!res.ok || !payload?.access_token) {
+      throw createHttpError(
+        401,
+        payload?.message || 'Twitch token could not be refreshed. Reconnect your Twitch account.',
+      );
+    }
+    const next = {
+      ...account,
+      accessToken: String(payload.access_token).trim(),
+      refreshToken: String(payload?.refresh_token || account.refreshToken || '').trim(),
+      expiresAt: getExpiryFromSeconds(payload?.expires_in, 3600),
+      scope: Array.isArray(payload?.scope)
+        ? payload.scope.join(' ')
+        : String(payload?.scope || account?.scope || ''),
+    };
+    await setConnectedPlatform(uid, 'twitch', next);
+    return next;
+  }
+
+  if (platform === 'tiktok') {
+    const { clientKey, clientSecret } = getTikTokOAuthCredentials();
+    if (!clientKey || !clientSecret) {
+      throw createHttpError(
+        500,
+        'TikTok OAuth is not configured on this server. Add TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET.',
+      );
+    }
+    if (!account?.refreshToken) {
+      throw createHttpError(401, 'TikTok refresh token missing. Reconnect your TikTok account.');
+    }
+    const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_key: clientKey,
+        client_secret: clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: account.refreshToken,
+      }).toString(),
+    });
+    const payload = await parseJsonResponse(res);
+    if (!res.ok || !payload?.access_token) {
+      throw createHttpError(
+        401,
+        payload?.error?.message || 'TikTok token could not be refreshed. Reconnect your TikTok account.',
+      );
+    }
+    const next = {
+      ...account,
+      accessToken: String(payload.access_token).trim(),
+      refreshToken: String(payload?.refresh_token || account.refreshToken || '').trim(),
+      expiresAt: getExpiryFromSeconds(payload?.expires_in, 3600),
+      scope: String(payload?.scope || account?.scope || ''),
+    };
+    await setConnectedPlatform(uid, 'tiktok', next);
+    return next;
+  }
+
+  throw createHttpError(501, `Token refresh is not supported for platform: ${platform}.`);
+};
+
+/** Best-effort provider-side revocation. Never throws: disconnect must
+ *  succeed even when the provider is unreachable — the stored record is
+ *  dropped by the caller either way. Returns true when the provider
+ *  confirmed the revocation. */
+const revokeDestinationToken = async (platform, account) => {
+  try {
+    if (platform === 'youtube') {
+      const token = String(account?.refreshToken || account?.accessToken || '').trim();
+      if (!token) return false;
+      const res = await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }).toString(),
+      });
+      return res.ok;
+    }
+    if (platform === 'twitch') {
+      const { clientId } = getTwitchOAuthCredentials();
+      const token = String(account?.accessToken || '').trim();
+      if (!token || !clientId) return false;
+      const res = await fetch('https://id.twitch.tv/oauth2/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: clientId, token }).toString(),
+      });
+      return res.ok;
+    }
+    if (platform === 'facebook') {
+      const userId = String(account?.accountId || '').trim();
+      const token = String(account?.accessToken || '').trim();
+      if (!userId || !token) return false;
+      const res = await fetch(`${FACEBOOK_BASE_URL}/${userId}/permissions`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.ok;
+    }
+    if (platform === 'tiktok') {
+      const { clientKey } = getTikTokOAuthCredentials();
+      const token = String(account?.accessToken || '').trim();
+      if (!token || !clientKey) return false;
+      const res = await fetch('https://open.tiktokapis.com/v2/oauth/revoke/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_key: clientKey, token }).toString(),
+      });
+      return res.ok;
+    }
+  } catch (error) {
+    console.warn(`Token revocation failed for ${platform}:`, error?.message || error);
+  }
+  return false;
 };
 
 const LEGACY_HASH_ALGORITHM = 'sha256';
@@ -1392,6 +1843,18 @@ const requireAdmin = (req, res, next) => {
     res.status(403).json({ message: 'Admin access required.' });
     return;
   }
+  next();
+};
+
+/** Audit-log admin mutations (who changed what, when). Applied after
+ *  requireAdmin so only authorized actions are recorded. */
+const auditAdminAction = (action) => (req, _res, next) => {
+  audit('admin.action', {
+    action,
+    uid: req.auth?.record?.uid || '',
+    method: req.method,
+    path: req.path,
+  });
   next();
 };
 
@@ -1677,6 +2140,23 @@ app.get(
       req.auth.session.expiresAt,
     );
     res.json(payload);
+  }),
+);
+
+// GET /api/auth/plan — subscription facts for server-side enforcement
+// (the relay fetches this with the director's token to enforce plan
+// destination/session limits; the browser copy is UX only). Returns the
+// canonical plan id, subscription status, and email — never tokens.
+app.get(
+  '/api/auth/plan',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const subscription = req.auth.record.profile?.subscription || {};
+    res.json({
+      plan: String(subscription.plan || 'free'),
+      status: String(subscription.status || 'active'),
+      email: String(req.auth.record.email || ''),
+    });
   }),
 );
 
@@ -2448,6 +2928,7 @@ app.patch(
   '/api/config/oauth',
   requireAuth,
   requireAdmin,
+  auditAdminAction('config.oauth.update'),
   asyncHandler(async (req, res) => {
     await setConfig('oauth', req.body || {}, req.auth.profile.uid);
     res.json({ success: true, oauth: getConfig('oauth') });
@@ -2480,9 +2961,423 @@ app.put(
   '/api/oauth/config/public',
   requireAuth,
   requireAdmin,
+  auditAdminAction('oauth.config.update'),
   asyncHandler(async (req, res) => {
     await setConfig('oauth', req.body || {}, req.auth.profile.uid);
     res.json({ success: true, oauth: getConfig('oauth') });
+  }),
+);
+
+// ── Destination OAuth lifecycle routes (Assembly Bible Phase 4, item 17) ──
+// These are the endpoints services/oauthService.ts and
+// components/DestinationManager.tsx already call. They authenticate the
+// caller and then act ONLY on that caller's own connected accounts: any
+// userId in the query or body is ignored, so one user can never read or
+// disconnect another user's platforms.
+
+const readDestinationPlatform = (req) => String(req.body?.platform || '').trim().toLowerCase();
+
+const requireDestinationOAuthPlatform = (req) => {
+  const platform = readDestinationPlatform(req);
+  if (!DESTINATION_OAUTH_PLATFORMS.includes(platform)) {
+    throw createHttpError(
+      400,
+      `Unknown or unsupported OAuth platform: ${platform || '(missing)'}. Expected one of ${DESTINATION_OAUTH_PLATFORMS.join(', ')}.`,
+    );
+  }
+  return platform;
+};
+
+app.get(
+  '/api/oauth/platforms',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const summary = getConnectedPlatformsSummary(
+      req.auth.record.profile?.connectedPlatforms || {},
+    );
+    res.json({
+      platforms: {
+        youtube: summary.youtube || null,
+        facebook: summary.facebook || null,
+        twitch: summary.twitch || null,
+        tiktok: summary.tiktok || null,
+      },
+    });
+  }),
+);
+
+app.post(
+  '/api/oauth/exchange',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    const code = String(req.body?.code || '').trim();
+    const redirectUri = String(req.body?.redirectUri || '').trim();
+    const account = await exchangeDestinationCode({ platform, code, redirectUri });
+    await setConnectedPlatform(req.auth.record.uid, platform, account);
+    const summary = getConnectedPlatformsSummary({ [platform]: account })[platform];
+    res.json({ success: true, platform, account: summary });
+  }),
+);
+
+app.post(
+  '/api/oauth/refresh',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, platform);
+    const refreshed = await refreshDestinationToken(req.auth.record.uid, platform, account);
+    const summary = getConnectedPlatformsSummary({ [platform]: refreshed })[platform];
+    res.json({ success: true, platform, account: summary });
+  }),
+);
+
+/** Fetch a Twitch stream key for the caller's connected account, refreshing
+ *  the access token first when it is expired or rejected. Returns
+ *  `{ streamKey, serverUrl }`. Shared by GET /api/destinations/twitch
+ *  /stream-key and POST /api/oauth/stream-key so both paths stay identical. */
+const fetchTwitchStreamKey = async (uid) => {
+  let { account } = await getConnectedPlatformAccount(uid, 'twitch');
+  if (!account?.accessToken) {
+    throw createHttpError(400, 'Twitch account is not connected. Connect Twitch first.');
+  }
+  const { clientId } = getTwitchOAuthCredentials();
+  if (!clientId) {
+    throw createHttpError(
+      500,
+      'Twitch OAuth is not configured on this server. Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.',
+    );
+  }
+  if (!account?.accountId) {
+    throw createHttpError(
+      400,
+      'Twitch account has no channel id stored. Reconnect your Twitch account.',
+    );
+  }
+  if (isExpiredOrNearExpiry(account.expiresAt)) {
+    account = await refreshDestinationToken(uid, 'twitch', account);
+  }
+  const requestKey = async (accessToken) =>
+    fetch(
+      `https://api.twitch.tv/helix/streams/key?broadcaster_id=${encodeURIComponent(account.accountId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Client-Id': clientId,
+        },
+      },
+    );
+  let keyRes = await requestKey(account.accessToken);
+  if (keyRes.status === 401 && account?.refreshToken) {
+    account = await refreshDestinationToken(uid, 'twitch', account);
+    keyRes = await requestKey(account.accessToken);
+  }
+  const keyPayload = await parseJsonResponse(keyRes);
+  if (!keyRes.ok) {
+    const message = keyPayload?.message || 'Failed to fetch the Twitch stream key.';
+    const status = keyRes.status === 401 || keyRes.status === 403 ? 401 : 502;
+    throw createHttpError(
+      status,
+      status === 401
+        ? 'Twitch token expired or rejected. Reconnect your Twitch account.'
+        : message,
+    );
+  }
+  const streamKey = String(keyPayload?.data?.[0]?.stream_key || '').trim();
+  if (!streamKey) {
+    throw createHttpError(
+      502,
+      'Twitch did not return a stream key. Confirm the channel:read:stream_key scope was granted and try again.',
+    );
+  }
+  return { streamKey, serverUrl: 'rtmp://live.twitch.tv/app/' };
+};
+
+app.post(
+  '/api/oauth/stream-key',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    if (platform === 'twitch') {
+      res.json(await fetchTwitchStreamKey(req.auth.record.uid));
+      return;
+    }
+    if (platform !== 'youtube') {
+      const pointer =
+        platform === 'facebook'
+          ? 'Facebook stream keys come from POST /api/destinations/facebook/create-live for a selected Page.'
+          : 'TikTok stream keys are pasted manually from TikTok LIVE Center.';
+      throw createHttpError(
+        501,
+        `Stream-key fetch is not implemented for ${platform} on this endpoint. ${pointer}`,
+      );
+    }
+    const { streamKey, ingestUrl } = await executeWithYouTubeAccessToken(
+      req.auth.record.uid,
+      async (accessToken) => {
+        const streams = await listYouTubeStreams(accessToken);
+        const reusable = streams.find((stream) => {
+          const info = parseYouTubeIngestionInfo(stream);
+          return info.streamKey && info.ingestUrl;
+        });
+        if (reusable) return parseYouTubeIngestionInfo(reusable);
+        const created = await createYouTubeStream(accessToken);
+        return parseYouTubeIngestionInfo(created);
+      },
+    );
+    if (!streamKey || !ingestUrl) {
+      throw createHttpError(
+        502,
+        'YouTube did not return a stream key. Create or verify a reusable stream in YouTube Studio and try again.',
+      );
+    }
+    res.json({ streamKey, ingestUrl });
+  }),
+);
+
+app.post(
+  '/api/oauth/channels',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    if (platform !== 'youtube') {
+      throw createHttpError(
+        501,
+        `Channel listing is not implemented for ${platform} on this endpoint.`,
+      );
+    }
+    const channels = await executeWithYouTubeAccessToken(req.auth.record.uid, (accessToken) =>
+      listYouTubeChannels(accessToken),
+    );
+    res.json({ channels });
+  }),
+);
+
+app.post(
+  '/api/oauth/disconnect',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    await removeConnectedPlatform(req.auth.record.uid, platform);
+    res.json({ success: true, platform });
+  }),
+);
+
+app.post(
+  '/api/oauth/revoke',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const platform = requireDestinationOAuthPlatform(req);
+    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, platform).catch(
+      () => ({ account: null }),
+    );
+    if (account) await revokeDestinationToken(platform, account);
+    await removeConnectedPlatform(req.auth.record.uid, platform);
+    res.json({ success: true, platform });
+  }),
+);
+
+// ── Destination management routes (Assembly Bible Phase 4, item 17) ──────
+
+app.get(
+  '/api/destinations/facebook/pages',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, 'facebook');
+    if (!account?.accessToken) {
+      throw createHttpError(400, 'Facebook account is not connected. Connect Facebook first.');
+    }
+    const pagesRes = await fetch(
+      `${FACEBOOK_BASE_URL}/me/accounts?fields=id,name,fan_count,picture.type(small)&limit=100`,
+      { headers: { Authorization: `Bearer ${account.accessToken}` } },
+    );
+    const pagesPayload = await parseJsonResponse(pagesRes);
+    if (!pagesRes.ok) {
+      const message =
+        pagesPayload?.error?.message || 'Failed to list Facebook Pages.';
+      const status = pagesRes.status === 401 || pagesRes.status === 403 ? 401 : 502;
+      throw createHttpError(
+        status,
+        status === 401
+          ? 'Facebook token expired or rejected. Reconnect your Facebook account.'
+          : message,
+      );
+    }
+    const pages = (Array.isArray(pagesPayload?.data) ? pagesPayload.data : []).map((page) => ({
+      id: String(page?.id || '').trim(),
+      name: String(page?.name || '').trim(),
+      fanCount: Number(page?.fan_count || 0),
+      pictureUrl: String(page?.picture?.data?.url || '').trim() || null,
+    }));
+    res.json({ pages });
+  }),
+);
+
+app.post(
+  '/api/destinations/facebook/create-live',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const pageId = String(req.body?.pageId || '').trim();
+    if (!pageId) {
+      res.status(400).json({ message: 'Select a managed Facebook Page to go live.' });
+      return;
+    }
+    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, 'facebook');
+    if (!account?.accessToken) {
+      throw createHttpError(400, 'Facebook account is not connected. Connect Facebook first.');
+    }
+    // A Page access token (not the user token) creates the LiveVideo.
+    const pageTokenRes = await fetch(`${FACEBOOK_BASE_URL}/${pageId}?fields=access_token`, {
+      headers: { Authorization: `Bearer ${account.accessToken}` },
+    });
+    const pageTokenPayload = await parseJsonResponse(pageTokenRes);
+    const pageAccessToken = String(pageTokenPayload?.access_token || '').trim();
+    if (!pageTokenRes.ok || !pageAccessToken) {
+      const message =
+        pageTokenPayload?.error?.message ||
+        'Could not read the selected Page. Confirm it is a Page you manage.';
+      const status = pageTokenRes.status === 401 || pageTokenRes.status === 403 ? 401 : 502;
+      throw createHttpError(
+        status,
+        status === 401
+          ? 'Facebook token expired or rejected. Reconnect your Facebook account.'
+          : message,
+      );
+    }
+    const title = String(req.body?.title || '').trim() || `ChatScream Stream ${new Date().toISOString()}`;
+    const liveRes = await fetch(`${FACEBOOK_BASE_URL}/${pageId}/live_videos`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pageAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title, status: 'UNPUBLISHED' }),
+    });
+    const livePayload = await parseJsonResponse(liveRes);
+    if (!liveRes.ok || !livePayload?.id) {
+      const message =
+        livePayload?.error?.message ||
+        'Facebook did not create the live video. Confirm the Page is eligible for Facebook Live.';
+      const status = liveRes.status === 401 || liveRes.status === 403 ? 401 : 502;
+      throw createHttpError(
+        status,
+        status === 401
+          ? 'Facebook token expired or rejected. Reconnect your Facebook account.'
+          : message,
+      );
+    }
+    const streamUrl = String(
+      livePayload?.secure_stream_url || livePayload?.stream_url || '',
+    ).trim();
+    const parts = streamUrl.match(/^(rtmps?:\/\/[^/]+\/[^/]+)\/(.+)$/);
+    const serverUrl = String(livePayload?.server_url || parts?.[1] || '').trim();
+    const streamKey = String(parts?.[2] || '').trim();
+    if (!serverUrl || !streamKey) {
+      throw createHttpError(
+        502,
+        'Facebook did not return a usable RTMPS destination. Ensure the account is eligible for Facebook Live and try again.',
+      );
+    }
+    res.json({
+      liveVideoId: String(livePayload.id),
+      streamUrl,
+      serverUrl,
+      streamKey,
+    });
+  }),
+);
+
+app.get(
+  '/api/destinations/twitch/stream-key',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(await fetchTwitchStreamKey(req.auth.record.uid));
+  }),
+);
+
+app.post(
+  '/api/destinations/youtube/prepare-broadcast',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const title = String(req.body?.title || '').trim();
+    const result = await executeWithYouTubeAccessToken(req.auth.record.uid, async (accessToken) => {
+      // Reuse the same stream the stream-key endpoint hands out, so the
+      // broadcast and the RTMP ingest always agree.
+      const streams = await listYouTubeStreams(accessToken);
+      let stream = streams.find((candidate) => {
+        const info = parseYouTubeIngestionInfo(candidate);
+        return info.streamKey && info.ingestUrl;
+      });
+      if (!stream) stream = await createYouTubeStream(accessToken);
+      const streamId = String(stream?.id || '').trim();
+      if (!streamId) {
+        throw createHttpError(502, 'YouTube did not return a live stream to bind the broadcast to.');
+      }
+      // Reuse an upcoming broadcast already bound to this stream.
+      const listed = await youtubeApiRequest({
+        accessToken,
+        pathName: 'liveBroadcasts',
+        query: {
+          part: 'id,snippet,status,contentDetails',
+          mine: 'true',
+          broadcastStatus: 'upcoming',
+          maxResults: '10',
+        },
+      });
+      const existing = (Array.isArray(listed?.items) ? listed.items : []).find(
+        (broadcast) => String(broadcast?.contentDetails?.boundStreamId || '') === streamId,
+      );
+      if (existing) {
+        return {
+          broadcastId: String(existing.id),
+          streamId,
+          status: String(existing?.status?.lifeCycleStatus || 'ready'),
+          reused: true,
+        };
+      }
+      const created = await youtubeApiRequest({
+        accessToken,
+        pathName: 'liveBroadcasts',
+        method: 'POST',
+        query: { part: 'id,snippet,status,contentDetails' },
+        body: {
+          snippet: {
+            title: title || `ChatScream Stream ${new Date().toISOString()}`,
+            scheduledStartTime: new Date().toISOString(),
+          },
+          status: { privacyStatus: 'public' },
+          contentDetails: { enableAutoStart: true, enableAutoStop: true },
+        },
+      });
+      const broadcastId = String(created?.id || '').trim();
+      if (!broadcastId) {
+        throw createHttpError(502, 'YouTube did not create a live broadcast.');
+      }
+      await youtubeApiRequest({
+        accessToken,
+        pathName: 'liveBroadcasts/bind',
+        method: 'POST',
+        query: { part: 'id,contentDetails', id: broadcastId, streamId },
+      });
+      return { broadcastId, streamId, status: 'ready', reused: false };
+    });
+    res.json(result);
+  }),
+);
+
+app.post(
+  '/api/destinations/preflight',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const destinations = Array.isArray(req.body?.destinations) ? req.body.destinations : [];
+    if (destinations.length === 0) {
+      throw createHttpError(400, 'No destinations to preflight.');
+    }
+    if (destinations.length > 20) {
+      throw createHttpError(400, 'Too many destinations to preflight at once.');
+    }
+    const results = await preflightDestinations(destinations);
+    res.json({ results, ready: results.every((result) => result.ready) });
   }),
 );
 
@@ -2494,6 +3389,7 @@ app.put(
   '/api/config/access',
   requireAuth,
   requireAdmin,
+  auditAdminAction('config.access.update'),
   asyncHandler(async (req, res) => {
     const admins = Array.isArray(req.body?.admins)
       ? req.body.admins.map(normalizeEmail).filter(Boolean)
@@ -2529,6 +3425,7 @@ app.post(
   '/api/access/list',
   requireAuth,
   requireAdmin,
+  auditAdminAction('config.access.update'),
   asyncHandler(async (req, res) => {
     const admins = Array.isArray(req.body?.admins)
       ? req.body.admins.map(normalizeEmail).filter(Boolean)
@@ -2701,6 +3598,148 @@ app.post(
   }),
 );
 
+/**
+ * Unified live chat config (Assembly Bible Item 19).
+ *
+ * The studio's chat aggregator needs per-platform credentials to read live
+ * chat and to reply from inside ChatScream. Tokens never leave the server
+ * except to the authenticated owner over this endpoint, and only for the
+ * platforms whose destination is actually connected:
+ *
+ * - YouTube: the stored destination OAuth token is refreshed server-side
+ *   and the active live broadcast's liveChatId is resolved here, so the
+ *   client never has to guess which broadcast is live.
+ * - Twitch / Facebook: honoured when a connected account with an access
+ *   token is stored; otherwise reported as not connected with a reason.
+ *   (No destination OAuth flow in this tree persists Twitch/Facebook chat
+ *   tokens yet, so those honestly report unavailable until one does.)
+ * - Facebook also needs the live video id, which the client passes from
+ *   the enabled Facebook destination (`?facebookLiveVideoId=`).
+ *
+ * Response shape matches what App.tsx already consumes:
+ *   { config: { youtube?: { accessToken, liveChatId },
+ *               twitch?: { accessToken, channel, username },
+ *               facebook?: { accessToken, liveVideoId, graphApiVersion } },
+ *     platforms: { youtube: { connected, reason? }, twitch: {...}, facebook: {...} } }
+ */
+const resolveYouTubeChatConfig = async (uid) => {
+  try {
+    let activeAccessToken = '';
+    const liveChatId = await executeWithYouTubeAccessToken(uid, async (accessToken) => {
+      activeAccessToken = accessToken;
+      const payload = await youtubeApiRequest({
+        accessToken,
+        pathName: 'liveBroadcasts',
+        query: {
+          part: 'snippet',
+          broadcastStatus: 'active',
+          mine: 'true',
+          maxResults: '5',
+        },
+      });
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      return String(items[0]?.snippet?.liveChatId || '').trim();
+    });
+
+    if (!liveChatId) {
+      return {
+        connected: false,
+        reason: 'YouTube is connected but there is no active live broadcast.',
+      };
+    }
+
+    return {
+      connected: true,
+      config: { accessToken: activeAccessToken, liveChatId },
+    };
+  } catch (error) {
+    const status = getHttpErrorStatus(error, 500);
+    if (status === 400) {
+      return {
+        connected: false,
+        reason: 'YouTube account is not connected. Connect it as a destination to read live chat.',
+      };
+    }
+    return {
+      connected: false,
+      reason:
+        status === 401
+          ? 'YouTube authorization expired. Reconnect your YouTube account.'
+          : `YouTube live chat is unavailable (${error.message || 'request failed'}).`,
+    };
+  }
+};
+
+const resolveStoredPlatformChatConfig = (record, platform, fields) => {
+  const account = record?.profile?.connectedPlatforms?.[platform] || null;
+  const accessToken = String(account?.accessToken || '').trim();
+  if (!account || !accessToken) {
+    return {
+      connected: false,
+      reason: `${platform === 'twitch' ? 'Twitch' : 'Facebook'} account is not connected. Connect it as a destination to read live chat.`,
+    };
+  }
+  const config = { accessToken };
+  for (const field of fields) {
+    const value = String(account?.[field] || '').trim();
+    if (value) config[field] = value;
+  }
+  return { connected: true, config };
+};
+
+app.get(
+  '/api/streaming/chat-config',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const uid = req.auth.record.uid;
+    const record = await getUserByUid(uid);
+    if (!record) {
+      res.status(404).json({ message: 'User not found.' });
+      return;
+    }
+
+    const config = {};
+    const platforms = {};
+
+    const youtube = await resolveYouTubeChatConfig(uid);
+    platforms.youtube = { connected: youtube.connected, reason: youtube.reason };
+    if (youtube.config) config.youtube = youtube.config;
+
+    const twitch = resolveStoredPlatformChatConfig(record, 'twitch', ['channel', 'username']);
+    platforms.twitch = { connected: twitch.connected, reason: twitch.reason };
+    if (twitch.config?.channel) {
+      config.twitch = {
+        accessToken: twitch.config.accessToken,
+        channel: twitch.config.channel,
+        username: twitch.config.username || twitch.config.channel,
+      };
+    } else if (twitch.connected) {
+      platforms.twitch = {
+        connected: false,
+        reason: 'Twitch is connected but has no channel configured for chat.',
+      };
+    }
+
+    const facebook = resolveStoredPlatformChatConfig(record, 'facebook', ['graphApiVersion']);
+    const facebookLiveVideoId = String(req.query.facebookLiveVideoId || '').trim();
+    platforms.facebook = { connected: facebook.connected, reason: facebook.reason };
+    if (facebook.config && facebookLiveVideoId) {
+      config.facebook = {
+        accessToken: facebook.config.accessToken,
+        liveVideoId: facebookLiveVideoId,
+        graphApiVersion: facebook.config.graphApiVersion,
+      };
+    } else if (facebook.connected && !facebookLiveVideoId) {
+      platforms.facebook = {
+        connected: false,
+        reason: 'Facebook is connected but no live video id was provided for this stream.',
+      };
+    }
+
+    res.json({ config, platforms });
+  }),
+);
+
 app.get('/api/chat/messages', requireAuth, (req, res) => {
   const streamId = String(req.query.streamId || '');
   const limit = Number(req.query.limit || 100);
@@ -2807,5 +3846,15 @@ if (fs.existsSync(distDir)) {
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }
+
+// JSON error responses for every route (Assembly Bible Phase 4, item 17).
+// Without this, Express's default handler answers thrown errors — including
+// every createHttpError from the destination lifecycle — with an HTML error
+// page, and clients that read `error.message` from JSON get nothing useful.
+app.use((err, _req, res, _next) => {
+  const status = getHttpErrorStatus(err, 500);
+  console.error(`[api] ${status} ${err?.message || err}`);
+  res.status(status).json({ message: err?.message || 'Internal server error.' });
+});
 
 export default app;
