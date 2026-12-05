@@ -121,7 +121,15 @@ vec4 over(vec4 top, vec4 bottom) {
   return top + bottom * (1.0 - top.a);
 }
 void main() {
-  vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+  // Orientation: v_uv.y is 0 at the bottom of the canvas and 1 at the top
+  // (COMPOSITE_VERT maps a_pos straight to clip space). The frame textures
+  // are framebuffer attachments, so their v=0 row is the BOTTOM row of the
+  // rendered frame and v=1 is the top. Sampling with uv = v_uv therefore
+  // puts frame bottom at canvas bottom. Do NOT flip v here: the layer pass
+  // already accounts for texture row order (source top row at v=0 drawn at
+  // the rect top), so flipping v again here renders the whole program
+  // upside down vs the Canvas 2D backend.
+  vec2 uv = v_uv;
   vec4 prevC = texture2D(u_prev, uv);
   vec4 currC = texture2D(u_curr, uv);
   if (u_mode == 0) {
@@ -421,7 +429,10 @@ export class WebGLCompositor {
     const sh = Math.max(1, naturalH - sy - crop.bottom);
 
     // No UNPACK_FLIP_Y: texture v=0 is the top row of the source, matching
-    // the quad's a_pos.y=0 (top). Crop UVs are therefore unflipped.
+    // the quad's a_pos.y=0 (rect top in canvas coords; LAYER_VERT negates
+    // clip.y so rect top lands at the framebuffer top). Crop UVs are
+    // therefore unflipped, v0 = crop top. The composite pass must not flip
+    // v again — see COMPOSITE_FRAG.
     const u0 = sx / naturalW;
     const u1 = (sx + sw) / naturalW;
     const v0 = sy / naturalH;
