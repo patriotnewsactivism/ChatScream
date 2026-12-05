@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
           assetFileNames: 'assets/[name]-[hash].[ext]',
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
-            if (id.includes('react-dom') || id.includes('react-router') || id.includes('react'))
+            if (id.includes('react-dom') || id.includes('react-router') || id.includes('react') || id.includes('scheduler'))
               return 'react';
             if (id.includes('lucide-react')) return 'icons';
             if (id.includes('firebase')) return 'firebase';
