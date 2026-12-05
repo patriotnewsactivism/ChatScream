@@ -261,11 +261,11 @@ export class StreamEnforcementService {
     const upgradePath: { [key in PlanTier]: string } = {
       free: 'Upgrade to Creator ($9.99/mo) for 3 destinations and unlimited saved scenes',
       creator: 'Upgrade to Professional ($19.99/mo) for 5 destinations and 8 cloud hours',
-      professional: 'Upgrade to Broadcast ($39.99/mo) for 8 destinations and 20 cloud hours',
+      professional: 'Upgrade to Broadcast ($59.99/mo) for 8 destinations and 20 cloud hours',
       broadcast: 'You are on the highest plan',
       pro: 'Upgrade to Professional ($19.99/mo) for 5 destinations and 8 cloud hours',
-      expert: 'Upgrade to Broadcast ($39.99/mo) for 8 destinations and 20 cloud hours',
-      enterprise: 'Upgrade to Broadcast ($39.99/mo) for 8 destinations and 20 cloud hours',
+      expert: 'Upgrade to Broadcast ($59.99/mo) for 8 destinations and 20 cloud hours',
+      enterprise: 'Upgrade to Broadcast ($59.99/mo) for 8 destinations and 20 cloud hours',
       business: 'You are on the highest plan',
     };
 

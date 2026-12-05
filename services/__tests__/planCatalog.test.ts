@@ -26,8 +26,8 @@ describe('plan catalog tiers', () => {
       'professional',
       'broadcast',
     ]);
-    expect(purchasable.map((t) => t.price)).toEqual([0, 9.99, 19.99, 39.99]);
-    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 999, 1999, 3999]);
+    expect(purchasable.map((t) => t.price)).toEqual([0, 9.99, 19.99, 59.99]);
+    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 999, 1999, 5999]);
   });
 
   it('never promises unlimited cloud resources on any tier', () => {

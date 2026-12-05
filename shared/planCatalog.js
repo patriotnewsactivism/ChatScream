@@ -13,7 +13,7 @@
  *
  * Purchasable tiers (item 21 spec). These are PROPOSED launch prices, not
  * a validated profitability forecast:
- *   Free $0 · Creator $9.99 · Professional $19.99 · Broadcast $39.99
+ *   Free $0 · Creator $9.99 · Professional $19.99 · Broadcast $59.99
  *
  * Legacy tiers (Starter $19 / Creator $39 / Pro $79 / Business $149) are
  * grandfathered: existing subscribers keep their exact entitlements, but
@@ -247,8 +247,8 @@ export const PLAN_TIERS = Object.freeze([
     id: 'broadcast',
     name: 'Broadcast',
     description: 'Cloud broadcast, team directing and scheduled channels',
-    price: 39.99,
-    priceCents: 3999,
+    price: 59.99,
+    priceCents: 5999,
     interval: 'month',
     purchasable: true,
     legacy: false,

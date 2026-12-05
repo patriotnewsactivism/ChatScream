@@ -70,7 +70,7 @@ const TEST_PLANS = [
     id: 'broadcast',
     name: 'Broadcast',
     description: 'Cloud broadcast for teams',
-    price: 39.99,
+    price: 59.99,
     interval: 'month',
     features: ['Team directing', 'Scheduled channels'],
     limits: { destinations: 8, cloudStreamHours: 20, storage: 250 },
@@ -152,7 +152,7 @@ describe('PricingPage', () => {
     }
     expect(screen.getByText('$9.99')).toBeInTheDocument();
     expect(screen.getByText('$19.99')).toBeInTheDocument();
-    expect(screen.getByText('$39.99')).toBeInTheDocument();
+    expect(screen.getByText('$59.99')).toBeInTheDocument();
     expect(screen.getByText('Multistreaming')).toBeInTheDocument();
     expect(screen.getByText('Team directing')).toBeInTheDocument();
   });

@@ -121,7 +121,7 @@ describe('billing router (item 21 endpoints)', () => {
     const data = await res.json();
     expect(data.currency).toBe('USD');
     expect(data.plans.map((p) => p.id)).toEqual(['free', 'creator', 'professional', 'broadcast']);
-    expect(data.plans.map((p) => p.price)).toEqual([0, 9.99, 19.99, 39.99]);
+    expect(data.plans.map((p) => p.price)).toEqual([0, 9.99, 19.99, 59.99]);
     expect(data.plans.every((p) => p.checkoutReady === false)).toBe(true);
     expect(data.plans.find((p) => p.id === 'professional').limits.cloudHours).toBe(8);
   });
