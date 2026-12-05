@@ -327,3 +327,94 @@ describe('useScenes — Phase 1 consolidation', () => {
     expect(names(result.current.scenes)).toEqual(names(DEFAULT_SCENES));
   });
 });
+
+describe('useScenes — Phase 2, item 9: guest cameras as scene sources', () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await clearSceneSnapshot();
+  });
+
+  it('adds a guest camera to a scene as a selectable source', () => {
+    const { result } = renderHook(() => useScenes());
+    const sceneId = result.current.scenes[0].id;
+    let added: ReturnType<typeof result.current.addSourceToScene> = null;
+    act(() => {
+      added = result.current.addSourceToScene(sceneId, {
+        type: 'guest',
+        deviceId: 'guest:abc123',
+        name: 'Phone — Guest',
+      });
+    });
+    expect(added).not.toBeNull();
+    expect(added!.type).toBe('guest');
+    expect(added!.deviceId).toBe('guest:abc123');
+    expect(added!.name).toBe('Phone — Guest');
+    expect(added!.isVisible).toBe(true);
+    const scene = result.current.scenes.find((s) => s.id === sceneId)!;
+    expect(scene.sources.some((s) => s.type === 'guest' && s.deviceId === 'guest:abc123')).toBe(true);
+  });
+
+  it('re-adding the same guest re-selects instead of duplicating', () => {
+    const { result } = renderHook(() => useScenes());
+    const sceneId = result.current.scenes[0].id;
+    let first: ReturnType<typeof result.current.addSourceToScene> = null;
+    let second: ReturnType<typeof result.current.addSourceToScene> = null;
+    act(() => {
+      first = result.current.addSourceToScene(sceneId, {
+        type: 'guest',
+        deviceId: 'guest:abc123',
+        name: 'Phone',
+      });
+    });
+    act(() => {
+      second = result.current.addSourceToScene(sceneId, {
+        type: 'guest',
+        deviceId: 'guest:abc123',
+        name: 'Phone',
+      });
+    });
+    expect(second).toBe(first);
+    const scene = result.current.scenes.find((s) => s.id === sceneId)!;
+    expect(scene.sources.filter((s) => s.deviceId === 'guest:abc123')).toHaveLength(1);
+  });
+
+  it('returns null for an unknown scene and false when removing an unknown source', () => {
+    const { result } = renderHook(() => useScenes());
+    let added: ReturnType<typeof result.current.addSourceToScene> = null;
+    act(() => {
+      added = result.current.addSourceToScene('no-such-scene', {
+        type: 'guest',
+        deviceId: 'guest:x',
+      });
+    });
+    expect(added).toBeNull();
+    const sceneId = result.current.scenes[0].id;
+    let removed = true;
+    act(() => {
+      removed = result.current.removeSourceFromScene(sceneId, 'no-such-source');
+    });
+    expect(removed).toBe(false);
+  });
+
+  it('removes a guest source and undoes the add', () => {
+    const { result } = renderHook(() => useScenes());
+    const sceneId = result.current.scenes[0].id;
+    let added: ReturnType<typeof result.current.addSourceToScene> = null;
+    act(() => {
+      added = result.current.addSourceToScene(sceneId, {
+        type: 'guest',
+        deviceId: 'guest:abc123',
+        name: 'Phone',
+      });
+    });
+    expect(added).not.toBeNull();
+    let removed = false;
+    act(() => {
+      removed = result.current.removeSourceFromScene(sceneId, added!.id);
+    });
+    expect(removed).toBe(true);
+    expect(
+      result.current.scenes.find((s) => s.id === sceneId)!.sources.some((s) => s.id === added!.id),
+    ).toBe(false);
+  });
+});

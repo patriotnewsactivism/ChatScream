@@ -24,6 +24,9 @@ export const SOURCES_STORAGE_KEY = 'chatscream.sources.v1';
 /** Stable id for the screen-share source; there is no deviceId for it. */
 export const SCREEN_SOURCE_ID = 'screen:display';
 
+/** Stable registry id for a connected guest camera. */
+export const guestSourceId = (guestId: string): string => `guest:${guestId}`;
+
 const nowIso = () => new Date().toISOString();
 
 const newSourceId = (kind: SourceKind) =>
@@ -141,6 +144,21 @@ export class SourceRegistry {
       kind,
       name: name?.trim() || url,
       url,
+    });
+  }
+
+  /**
+   * Register a connected guest camera (Phase 2, item 9). The id is
+   * deterministic (`guest:<guestId>`) so a scene source bound to it
+   * rebinds when the same guest reconnects, and so the compositor can
+   * resolve the live element from the scene source's deviceId.
+   */
+  registerGuestSource(guestId: string, displayName?: string, inviteUrl?: string): SourceRegistryEntry {
+    return this.registerSource({
+      id: guestSourceId(guestId),
+      kind: 'guest',
+      name: displayName?.trim() || `Guest ${guestId.slice(0, 8)}`,
+      url: inviteUrl,
     });
   }
 

@@ -29,6 +29,17 @@ interface ProgramPreviewProps {
   compact?: boolean;
   graphics?: GraphicsState | null;
   mirrorCamera?: boolean;
+  /**
+   * Controlled preview (Director Mode). When `controlledPreviewScene` is
+   * provided, the Preview monitor shows that scene instead of mirroring
+   * program. When it is absent the preview keeps mirroring program exactly
+   * as before. The parent owns the selection (grid / shortcuts change it);
+   * this component only renders it.
+   */
+  controlledPreviewScene?: Scene | null;
+  /** Controlled transition type (Director Mode). Absent = internal state. */
+  controlledTransition?: TransitionType;
+  onTransitionChange?: (transition: TransitionType) => void;
 }
 
 const ProgramPreview: React.FC<ProgramPreviewProps> = ({
@@ -49,19 +60,40 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
   compact = false,
   graphics,
   mirrorCamera = false,
+  controlledPreviewScene,
+  controlledTransition,
+  onTransitionChange,
 }) => {
   const previewCanvasRef = useRef<CanvasRef | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const [previewLayout, setPreviewLayout] = useState<LayoutMode>(programLayout);
-  const [previewScene, setPreviewScene] = useState<Scene | null>(programScene);
-  const [transition, setTransition] = useState<TransitionType>('cut');
+  const [internalPreviewScene, setInternalPreviewScene] = useState<Scene | null>(programScene);
+  const [internalTransition, setInternalTransition] = useState<TransitionType>('cut');
   const [transitioning, setTransitioning] = useState(false);
   const [pipActive, setPipActive] = useState(false);
 
+  // Controlled (Director Mode) or internal (studio) preview + transition.
+  // `controlledPreviewScene` may legitimately be null (manual layout), so
+  // the controlled check is against undefined, not null.
+  const previewScene =
+    controlledPreviewScene !== undefined ? controlledPreviewScene : internalPreviewScene;
+  const transition = controlledTransition ?? internalTransition;
+  const setTransition = useCallback(
+    (next: TransitionType) => {
+      if (onTransitionChange) onTransitionChange(next);
+      else setInternalTransition(next);
+    },
+    [onTransitionChange],
+  );
+
   useEffect(() => {
     setPreviewLayout(programLayout);
-    setPreviewScene(programScene);
-  }, [programLayout, programScene]);
+    // In controlled mode the parent owns the preview scene; syncing it
+    // back to program here would fight the director's selection.
+    if (controlledPreviewScene === undefined) {
+      setInternalPreviewScene(programScene);
+    }
+  }, [programLayout, programScene, controlledPreviewScene]);
 
   useEffect(() => {
     return () => {

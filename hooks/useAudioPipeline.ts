@@ -426,6 +426,24 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     };
   }, []);
 
+  // ── per-guest audio controls (Phase 2, item 9) ─────────────────────────
+  // Guests are ordinary mixer channels (`guest:<id>`) — fader, mute and
+  // solo go through the same engine calls as mic/music/video, so the
+  // studio's AudioMixer drives them and the program mix hears the change.
+  // Calls before the guest attaches are harmless: the engine keeps the
+  // config and applies it on attach (see AudioMixerEngine).
+  const setGuestVolume = useCallback((guestId: string, volume: number) => {
+    getEngine().setVolume(`guest:${guestId}`, volume);
+  }, [getEngine]);
+
+  const setGuestMuted = useCallback((guestId: string, muted: boolean) => {
+    getEngine().setMuted(`guest:${guestId}`, muted);
+  }, [getEngine]);
+
+  const setGuestSolo = useCallback((guestId: string, solo: boolean) => {
+    getEngine().setSolo(`guest:${guestId}`, solo);
+  }, [getEngine]);
+
   return {
     initAudio,
     combinedStream: combinedStreamState,
@@ -435,6 +453,9 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     channels,
     audienceMonitorEnabled,
     toggleAudienceMonitor,
+    setGuestVolume,
+    setGuestMuted,
+    setGuestSolo,
     resumeAudio: () => {
       void engineRef.current?.resume();
     },

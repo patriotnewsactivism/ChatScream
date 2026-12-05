@@ -9,7 +9,6 @@
     (function(){
       'use strict';
 
-      var LS_SW_RELOAD  = 'cs_sw_reload_ts';
       var LS_LOOP_COUNT = 'cs_loop_count';
       var LS_LOOP_TS    = 'cs_loop_ts';
       var LOOP_WINDOW   = 20000;
@@ -65,34 +64,20 @@
         return;
       }
 
-      // ── Unregister any old service workers silently ────────────────────
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(function(regs) {
-          regs.forEach(function(r) { r.unregister(); });
-        });
-
-        // Listen for our SW's "I activated, please reload" message
-        navigator.serviceWorker.addEventListener('message', function(evt) {
-          if (!evt.data || evt.data.type !== 'SW_ACTIVATED_RELOAD') return;
-          try {
-            var last = parseInt(localStorage.getItem(LS_SW_RELOAD) || '0', 10);
-            if (Date.now() - last < 10000) return; // debounce 10s
-            localStorage.setItem(LS_SW_RELOAD, String(Date.now()));
-            // Increment loop counter so we catch runaway SW reloads
-            var c = parseInt(localStorage.getItem(LS_LOOP_COUNT)||'0',10)+1;
-            localStorage.setItem(LS_LOOP_COUNT, String(c));
-            localStorage.setItem(LS_LOOP_TS, String(Date.now()));
-            window.location.reload();
-          } catch(e) {}
-        });
-      }
-
-      // ── Clear any stale caches ─────────────────────────────────────────
-      if ('caches' in window) {
-        caches.keys().then(function(names) {
-          names.forEach(function(n) { caches.delete(n); });
-        });
-      }
+      // ── Service worker / caches ────────────────────────────────────────
+      // Owned by the production service worker (public/sw.js, registered
+      // from index.tsx) since Phase 2 item 7. The old code here used to
+      // unregister every worker and delete every cache on each load — that
+      // was the "nuclear unregister" era and would kill the PWA outright.
+      // Do NOT re-add unregister/cache-clear calls here: stale chunks are
+      // handled by Vite content-hashed filenames + the worker's versioned
+      // caches, and the recovery UI below still offers a manual
+      // "Clear Cache & Reload" for a genuinely stuck load.
+      //
+      // One leftover: a visitor whose browser still runs the OLD v3
+      // cleanup worker will have it unregister itself on its next
+      // activation (that worker's own code does that); the new worker
+      // then registers normally on the following load.
 
     })();
     </script>

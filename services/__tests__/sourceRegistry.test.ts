@@ -4,6 +4,7 @@ import {
   SOURCES_STORAGE_KEY,
   SourceRegistry,
   deviceSourceId,
+  guestSourceId,
 } from '../sourceRegistry';
 
 const makeStream = (deviceId = 'dev-cam-1', label = 'Fake Cam') => {
@@ -53,6 +54,25 @@ describe('SourceRegistry', () => {
     expect(registry.listSources()).toHaveLength(kinds.length);
     expect(registry.listSources('browser')).toHaveLength(1);
     expect(registry.listSources('browser')[0].name).toBe('browser one');
+  });
+
+  it('registers guest cameras under a deterministic guest:<id> id', () => {
+    const registry = new SourceRegistry();
+    const { stream } = makeStream();
+    const entry = registry.registerGuestSource('guest_abc123', 'Phone — Guest');
+    expect(entry.id).toBe('guest:guest_abc123');
+    expect(guestSourceId('guest_abc123')).toBe('guest:guest_abc123');
+    expect(entry.kind).toBe('guest');
+    expect(entry.name).toBe('Phone — Guest');
+    // Re-registering keeps the id and the original createdAt.
+    const again = registry.registerGuestSource('guest_abc123', 'Phone — Renamed');
+    expect(again.id).toBe(entry.id);
+    expect(again.createdAt).toBe(entry.createdAt);
+    expect(again.name).toBe('Phone — Renamed');
+    // A live stream attaches to the same id the scene system binds to.
+    registry.attachLiveStream(entry.id, stream);
+    expect(registry.getLiveStream(entry.id)).toBe(stream);
+    expect(registry.listSources('guest')).toHaveLength(1);
   });
 
   it('gives device sources deterministic ids and keeps createdAt on re-register', () => {

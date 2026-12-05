@@ -3,7 +3,9 @@
   "short_name": "ChatScream",
   "description": "Stream without limits. Cloud-powered live streaming with donation alerts.",
   "start_url": "/",
+  "id": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "background_color": "#0a0a0a",
   "theme_color": "#f97316",
   "orientation": "any",
@@ -79,8 +81,8 @@
     {
       "name": "Go Live",
       "short_name": "Go Live",
-      "description": "Start a new live stream",
-      "url": "/studio?action=golive",
+      "description": "Open the studio to start a live stream",
+      "url": "/studio",
       "icons": [
         {
           "src": "/icons/icon-96x96.png",
@@ -93,6 +95,18 @@
       "short_name": "Dashboard",
       "description": "View your dashboard",
       "url": "/dashboard",
+      "icons": [
+        {
+          "src": "/icons/icon-96x96.png",
+          "sizes": "96x96"
+        }
+      ]
+    },
+    {
+      "name": "Recordings",
+      "short_name": "Recordings",
+      "description": "View your recordings",
+      "url": "/recordings",
       "icons": [
         {
           "src": "/icons/icon-96x96.png",
