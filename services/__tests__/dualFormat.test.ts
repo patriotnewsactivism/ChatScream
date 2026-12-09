@@ -55,6 +55,24 @@ describe('dualFormat', () => {
     expect(cam.opacity).toBe(1);
   });
 
+  it('places layers with an explicit portraitRect exactly', () => {
+    const [host, guest] = buildPortraitLayers([
+      layer({ id: 'host', kind: 'camera', portraitRect: { x: 0.05, y: 0.06, width: 0.9, height: 0.43 } }),
+      layer({ id: 'guest', kind: 'camera', zIndex: 2, portraitRect: { x: 0.05, y: 0.51, width: 0.9, height: 0.43 } }),
+    ]);
+    expect(host).toMatchObject({ x: 54, y: 115, width: 972, height: 826 });
+    expect(guest).toMatchObject({ x: 54, y: 979, width: 972, height: 826 });
+  });
+
+  it('stacks several cameras with no explicit rect instead of overlapping them full-bleed', () => {
+    const [a, b] = buildPortraitLayers([
+      layer({ id: 'host', kind: 'camera', zIndex: 1 }),
+      layer({ id: 'guest', kind: 'camera', zIndex: 2 }),
+    ]);
+    expect(a).toMatchObject({ x: 0, y: 0, width: 1080, height: 960 });
+    expect(b).toMatchObject({ x: 0, y: 960, width: 1080, height: 960 });
+  });
+
   it('does not mutate the input layers', () => {
     const input = [layer({ id: 'cam', kind: 'camera', x: 10, y: 20, width: 100, height: 100 })];
     const out = buildPortraitLayers(input);

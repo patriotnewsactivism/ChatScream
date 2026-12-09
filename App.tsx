@@ -45,6 +45,8 @@ import {
 } from './services/avatarSources';
 import type { ActiveAvatar } from './components/AvatarStudioPanel';
 import { useScenes } from './hooks/useScenes';
+import { useGuestStage } from './hooks/useGuestStage';
+import { offStageGuestIds } from './services/stageLayouts';
 import { useRundown } from './hooks/useRundown';
 import { sourceRegistry } from './services/sourceRegistry';
 import { setNativeBroadcastLive } from './services/nativeBridge';
@@ -346,6 +348,8 @@ const App: FC = () => {
   // rename, a reorder or a delete while on air is reflected on the canvas
   // automatically — no snapshot-mirroring effect is needed here.
   const activeScene = sceneLibrary.activeScene;
+  // Guest-to-stage: preview-first placement of linked guest cameras.
+  const guestStage = useGuestStage(sceneLibrary);
   const [liveMessages, setLiveMessages] = useState<AggregatedMessage[]>([]);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
   // Unified live chat (Item 19): search / pin / spam filter / blocked users /
@@ -616,6 +620,11 @@ const App: FC = () => {
       displayName: g.displayName,
     })),
     avatarStreams,
+    // Off-stage guests stay out of the program mix but reach the monitor.
+    offStageGuestIds: offStageGuestIds(
+      guestConnections.map((g) => g.id),
+      activeScene,
+    ),
     micVolume,
     musicVolume,
     videoVolume,
@@ -868,17 +877,11 @@ const App: FC = () => {
   };
 
   /** Add a connected guest camera to the on-air scene as a source. */
+  // Stages the default guest layout (side by side) in preview; Take sends
+  // it to program. No longer requires a scene to be selected first.
   const addGuestToScene = (guest: GuestConnection) => {
-    if (!activeScene) {
-      setMobileTip('Select a scene first, then add the guest.');
-      return;
-    }
-    const added = sceneLibrary.addSourceToScene(activeScene.id, {
-      type: 'guest',
-      deviceId: guestSourceId(guest.id),
-      name: guest.displayName,
-    });
-    if (added) setMobileTip(`${guest.displayName} added to ${activeScene.name}`);
+    guestStage.placeGuest(guest.id, guest.displayName);
+    setMobileTip(`${guest.displayName} staged side by side. Tap TAKE to go live.`);
   };
 
   /** Ask a guest's phone to flip/mute — honored only if the guest permits it. */
@@ -2056,10 +2059,17 @@ const App: FC = () => {
   // Multiview TAKE handler — pushes preview layout → program (live)
   const handleMultiviewTake = useCallback(
     (newLayout: LayoutMode, newScene: Scene | null) => {
+      // A staged guest layout on the preview monitor commits through the
+      // guest stage (upsert + switch + chosen transition).
+      if (guestStage.staged && newScene?.id === guestStage.staged.id) {
+        setLayout(newLayout);
+        guestStage.take();
+        return;
+      }
       setLayout(newLayout);
       sceneLibrary.setActiveScene(newScene ? newScene.id : null);
     },
-    [sceneLibrary],
+    [sceneLibrary, guestStage],
   );
 
   // ── studio shell (Assembly Bible item 25) ──────────────────────────────
@@ -2134,6 +2144,7 @@ const App: FC = () => {
     formatTime,
     graphicsState,
     guestConnections,
+    guestStage,
     guestInvite,
     guestInviteError,
     guestInviteQr,

@@ -176,6 +176,11 @@ export interface UseScenesResult {
   ) => SceneSource | null;
   /** Remove a source from a scene. Returns false when scene/source unknown. */
   removeSourceFromScene: (sceneId: string, sourceId: string) => boolean;
+  /**
+   * Insert a scene, or replace the one with the same id (guest stage
+   * layouts). An undoable edit; does not change which scene is on air.
+   */
+  upsertScene: (scene: Scene) => void;
   /** Replace the whole library (used when applying a saved project). */
   loadScenes: (scenes: Scene[], activeSceneId?: string | null) => void;
   undo: () => void;
@@ -451,6 +456,18 @@ export const useScenes = (): UseScenesResult => {
     [applyLayout],
   );
 
+  const upsertScene = useCallback(
+    (scene: Scene) => {
+      const scenes = scenesRef.current;
+      const exists = scenes.some((s) => s.id === scene.id);
+      applyLayout(
+        exists ? scenes.map((s) => (s.id === scene.id ? scene : s)) : [...scenes, scene],
+        activeIdRef.current,
+      );
+    },
+    [applyLayout],
+  );
+
   const removeSourceFromScene = useCallback(
     (sceneId: string, sourceId: string): boolean => {
       const scenes = scenesRef.current;
@@ -515,6 +532,7 @@ export const useScenes = (): UseScenesResult => {
       setSceneTransition,
       addSourceToScene,
       removeSourceFromScene,
+      upsertScene,
       loadScenes,
       undo,
       redo,
@@ -539,6 +557,7 @@ export const useScenes = (): UseScenesResult => {
       setSceneTransition,
       addSourceToScene,
       removeSourceFromScene,
+      upsertScene,
       loadScenes,
       undo,
       redo,

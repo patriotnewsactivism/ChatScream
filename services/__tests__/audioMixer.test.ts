@@ -292,6 +292,42 @@ describe('AudioMixerEngine', () => {
     expect(monitorGain!.gain.value).toBe(0);
   });
 
+  it('an off-program channel leaves the program bus but still reaches the monitor', () => {
+    const { ctx, engine } = engineWithCtx();
+    engine.initialize();
+    engine.setMonitorEnabled(true);
+    engine.attachStream('guest:g1', makeStream(), 'guest', { name: 'Ann' });
+    const gains = nodesOf(ctx, 'gain') as FakeGainNode[];
+    const monitorGain = gains.find((g) => g.outputs.includes(ctx.destination as unknown as FakeAudioNode))!;
+    const talkback = gains.find((g) => g.outputs.includes(monitorGain) && !g.outputs.includes(ctx.destination as unknown as FakeAudioNode))!;
+    const duck = gains.find((g) => g.outputs.includes(talkback))!;
+    const programSend = duck.outputs.find((n) => n !== talkback) as FakeGainNode;
+    expect(talkback).toBeDefined();
+    expect(programSend).toBeDefined();
+
+    // On program by default: program send open, talkback closed.
+    expect(engine.getChannel('guest:g1')?.onProgram).toBe(true);
+    expect(programSend.gain.value).toBe(1);
+    expect(talkback.gain.value).toBe(0);
+
+    engine.setOnProgram('guest:g1', false);
+    expect(engine.getChannel('guest:g1')?.onProgram).toBe(false);
+    expect(programSend.gain.value).toBe(0);
+    expect(talkback.gain.value).toBe(1);
+
+    engine.setOnProgram('guest:g1', true);
+    expect(programSend.gain.value).toBe(1);
+    expect(talkback.gain.value).toBe(0);
+  });
+
+  it('off-program config set before attach is applied on attach', () => {
+    const { engine } = engineWithCtx();
+    engine.initialize();
+    engine.setOnProgram('guest:g2', false);
+    engine.attachStream('guest:g2', makeStream(), 'guest');
+    expect(engine.getChannel('guest:g2')?.onProgram).toBe(false);
+  });
+
   it('master level reflects the post-limiter analyser', () => {
     const { ctx, engine } = engineWithCtx();
     engine.initialize();

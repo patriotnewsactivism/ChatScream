@@ -46,6 +46,7 @@ import type { AudioLevels } from '../../hooks/useAudioPipeline';
 import type { StreamQualityState } from '../../hooks/useStreamQuality';
 import type { UseDirectorModeResult } from '../../hooks/useDirectorMode';
 import type { UseScenesResult } from '../../hooks/useScenes';
+import type { GuestStageState } from '../../hooks/useGuestStage';
 import type { UseRundownResult } from '../../hooks/useRundown';
 import type { EvidenceMarkersResult } from '../../hooks/useEvidenceMarkers';
 import type { JournalismWorkspaceState } from '../../hooks/useJournalismWorkspace';
@@ -256,6 +257,8 @@ export interface StudioShellProps {
   // guests
   guestRoomId: string;
   guestConnections: GuestConnection[];
+  /** Preview-first guest placement (Guests tray, drop zones, Take). */
+  guestStage: GuestStageState;
   waitingGuests: WaitingGuest[];
   setWaitingGuests: Dispatch<SetStateAction<WaitingGuest[]>>;
   guestQuality: Record<string, ConnectionQuality>;

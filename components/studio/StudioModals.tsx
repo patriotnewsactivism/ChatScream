@@ -138,9 +138,9 @@ export const StudioModals: FC<StudioShellProps> = (props) => {
                   <button
                     onClick={() => addGuestToScene(g)}
                     className="px-2 py-1 rounded bg-brand-500 hover:bg-brand-600 text-[11px] font-bold"
-                    title="Add this camera to the on-air scene as a source"
+                    title="Stage this guest side by side with you in preview (TAKE sends it live)"
                   >
-                    Add to scene
+                    Stage guest
                   </button>
                   <button
                     onClick={() => sendGuestControl(g.id, 'flip-camera')}

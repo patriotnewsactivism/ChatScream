@@ -51,6 +51,12 @@ interface AudioPipelineProps {
   guestStreams?: GuestAudioInput[];
   /** Connected virtual anchors (avatar provider sessions). */
   avatarStreams?: AvatarAudioInput[];
+  /**
+   * Guest ids that are connected but off stage (not visible in the program
+   * scene). Their channels are held out of the program mix (broadcast +
+   * recording) but still reach the director's headphone monitor.
+   */
+  offStageGuestIds?: string[];
   micVolume: number;
   musicVolume: number;
   videoVolume: number;
@@ -106,6 +112,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     sceneVideoElements,
     guestStreams,
     avatarStreams,
+    offStageGuestIds,
     micVolume,
     musicVolume,
     videoVolume,
@@ -278,6 +285,28 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     avatarStreams,
     combinedStreamState,
   ]);
+
+  // ── off-stage guests: monitor only, out of the program mix ────────────
+  // Keyed on id strings (not the per-render guestStreams array) and only
+  // touches state when a channel actually changes, so it cannot loop.
+  const offStageKey = (offStageGuestIds ?? []).slice().sort().join('|');
+  const guestIdKey = (guestStreams ?? []).map((g) => g.id).sort().join('|');
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine?.initialized) return;
+    const offStage = new Set(offStageKey ? offStageKey.split('|') : []);
+    let changed = false;
+    for (const guestId of guestIdKey ? guestIdKey.split('|') : []) {
+      const id = `guest:${guestId}`;
+      const want = !offStage.has(guestId);
+      const ch = engine.getChannel(id);
+      if (!ch || ch.onProgram !== want) {
+        engine.setOnProgram(id, want);
+        if (ch) changed = true;
+      }
+    }
+    if (changed) setChannels(engine.listChannels());
+  }, [offStageKey, guestIdKey, combinedStreamState]);
 
   // ── per-channel controls (volumes / mute / solo / ducking) ─────────────
 
