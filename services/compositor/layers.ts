@@ -52,6 +52,11 @@ export interface RenderLayer {
    * with a Canvas 2D pixel fallback.
    */
   chromaKey?: ChromaKeySettings;
+  /**
+   * Explicit 9:16 placement (normalized 0..1), carried from
+   * SceneSource.portraitRect. Only the portrait re-stage reads it.
+   */
+  portraitRect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface LayerInputs {
@@ -125,6 +130,7 @@ function sourceToLayer(
     mirror: false,
     cover: false,
     chromaKey: source.chromaKey,
+    portraitRect: source.portraitRect,
   };
   switch (source.type) {
     case 'camera':

@@ -93,6 +93,13 @@ interface CanvasCompositorProps {
   caption?: string | null;
   /** Graphics settings for the live caption. */
   captionGraphics?: import('../services/captionGraphics').CaptionGraphicsSettings | null;
+  /**
+   * Take counter (guest stage). A change starts `takeTransition` even when
+   * the scene id did not change (a re-staged layout of the same scene).
+   */
+  takeNonce?: number;
+  /** Transition used for a take; falls back to the scene's own transition. */
+  takeTransition?: import('../types').SceneTransition | null;
 }
 
 export interface CanvasRef {
@@ -139,6 +146,8 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     portrait = false,
     caption = null,
     captionGraphics = null,
+    takeNonce = 0,
+    takeTransition = null,
   } = props;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -155,6 +164,8 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
    * persona id (Phase 6, item 23). Same lifetime rule as guests. */
   const avatarVideoRefs = useRef(new Map<string, HTMLVideoElement>());
   const lastSceneIdRef = useRef<string | null>(null);
+  /** Last take counter seen; starts at the mount value so mounting never transitions. */
+  const lastTakeNonceRef = useRef<number>(takeNonce);
   const propsRef = useRef(props);
 
   useEffect(() => {
@@ -340,9 +351,12 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     if (!renderer || !cache) return;
 
     const sceneId = activeScene?.id ?? null;
-    if (lastSceneIdRef.current !== null && lastSceneIdRef.current !== sceneId) {
+    if (lastTakeNonceRef.current !== takeNonce) {
+      renderer.beginSceneTransition(takeTransition ?? activeScene?.transition);
+    } else if (lastSceneIdRef.current !== null && lastSceneIdRef.current !== sceneId) {
       renderer.beginSceneTransition(activeScene?.transition);
     }
+    lastTakeNonceRef.current = takeNonce;
     lastSceneIdRef.current = sceneId;
 
     const frameState: FrameState = {
@@ -403,6 +417,8 @@ const CanvasCompositor = forwardRef<CanvasRef, CanvasCompositorProps>((props, re
     portrait,
     caption,
     captionGraphics,
+    takeNonce,
+    takeTransition,
   ]);
 
   useImperativeHandle(ref, () => ({

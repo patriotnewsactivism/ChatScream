@@ -6,6 +6,7 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { LayoutMode, Scene, BrandingSettings } from '../types';
 import { ScreamAlert } from '../services/chatScreamer';
 import CanvasCompositor, { CanvasRef } from './CanvasCompositor';
+import type { AvatarVideoInput, GuestVideoInput } from './CanvasCompositor';
 import type { GraphicsState } from './GraphicsOverlay';
 import type { GraphicsEngineState } from '../services/graphics/types';
 import { ArrowRight, Zap, Blend, PictureInPicture2 } from 'lucide-react';
@@ -56,6 +57,14 @@ interface ProgramPreviewProps {
   /** Controlled transition type (Director Mode). Absent = internal state. */
   controlledTransition?: TransitionType;
   onTransitionChange?: (transition: TransitionType) => void;
+  /** Connected guest cameras — both monitors need them so a scene's
+   * guest sources draw in Preview and Program alike. */
+  guestStreams?: GuestVideoInput[];
+  /** Connected virtual anchors, same rule as guests. */
+  avatarStreams?: AvatarVideoInput[];
+  /** Guest-stage take counter + transition, forwarded to Program. */
+  takeNonce?: number;
+  takeTransition?: Scene['transition'] | null;
 }
 
 const ProgramPreview: React.FC<ProgramPreviewProps> = ({
@@ -84,6 +93,10 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
   caption = null,
   captionGraphics = null,
   chromaKey = null,
+  guestStreams,
+  avatarStreams,
+  takeNonce,
+  takeTransition,
 }) => {
   const internalPreviewCanvasRef = useRef<CanvasRef | null>(null);
   const previewCanvasRef = externalPreviewCanvasRef ?? internalPreviewCanvasRef;
@@ -185,6 +198,8 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
             layout={previewLayout}
             cameraStream={cameraStream}
             screenStream={screenStream}
+            guestStreams={guestStreams}
+            avatarStreams={avatarStreams}
             activeMediaUrl={activeMediaUrl}
             activeVideoUrl={activeVideoUrl}
             backgroundUrl={backgroundUrl}
@@ -254,6 +269,10 @@ const ProgramPreview: React.FC<ProgramPreviewProps> = ({
             layout={programLayout}
             cameraStream={cameraStream}
             screenStream={screenStream}
+            guestStreams={guestStreams}
+            avatarStreams={avatarStreams}
+            takeNonce={takeNonce}
+            takeTransition={takeTransition}
             activeMediaUrl={activeMediaUrl}
             activeVideoUrl={activeVideoUrl}
             backgroundUrl={backgroundUrl}

@@ -110,6 +110,21 @@ export interface SceneSource {
    * a Canvas 2D fallback — see services/compositor/chromaKey.ts.
    */
   chromaKey?: import('./services/compositor/chromaKey').ChromaKeySettings;
+  /**
+   * Where this source sits in the 9:16 vertical composition, as a
+   * normalized rect (0..1 of the portrait frame). When set, the portrait
+   * re-stage uses it instead of its default rule (camera full-bleed), so
+   * guest layouts can stage host and guest separately for vertical.
+   */
+  portraitRect?: NormalizedRect;
+}
+
+/** A rect in 0..1 units of its frame. */
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface SceneTransition {

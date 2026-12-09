@@ -14,6 +14,13 @@
  *   bus ──► master gain ──► compressor ──► limiter ──► master analyser
  *     ──► MediaStreamDestination (the program stream: broadcast + recording)
  *   limiter ──► monitor gain ──► ctx.destination (headphone monitoring)
+ * Off-stage talkback (guest-to-stage feature):
+ *   duck ──► program send ──► bus           (gain 1 on stage, 0 off stage)
+ *   duck ──► talkback send ──► monitor gain (gain 0 on stage, 1 off stage)
+ *   An off-stage channel is silent in the program stream (broadcast and
+ *   recording) but still reaches the director's headphone monitor, so the
+ *   studio can talk to a guest who is waiting to go on. The two sends are
+ *   complementary, so the monitor never hears a channel twice.
  *
  * Why this shape:
  * - Per-channel fader / mute / solo / analyser give every source
@@ -88,6 +95,11 @@ export interface MixerChannelOptions {
   volume?: number;
   muted?: boolean;
   solo?: boolean;
+  /**
+   * False keeps the channel out of the program mix (broadcast + recording)
+   * while it still reaches the director's monitor. Defaults to true.
+   */
+  onProgram?: boolean;
 }
 
 export interface MixerChannelState {
@@ -97,6 +109,8 @@ export interface MixerChannelState {
   volume: number;
   muted: boolean;
   solo: boolean;
+  /** False while the channel is held off the program mix (monitor only). */
+  onProgram: boolean;
   /** True while the underlying source/element is attached and live. */
   connected: boolean;
   /** Last measured RMS level, 0..1 (updated by getLevels()). */
@@ -128,12 +142,16 @@ interface ChannelNodes {
   fader: GainNode;
   mute: GainNode;
   duck: GainNode;
+  /** duck ──► program bus. 1 on stage, 0 off stage. */
+  programSend: GainNode;
+  /** duck ──► monitor only. 0 on stage, 1 off stage. */
+  talkbackSend: GainNode;
   stream: MediaStream | null;
   element: HTMLMediaElement | null;
   prevElementMuted: boolean;
   prevElementVolume: number;
   endedListeners: Array<() => void>;
-  config: { volume: number; muted: boolean; solo: boolean };
+  config: { volume: number; muted: boolean; solo: boolean; onProgram: boolean };
   level: number;
 }
 
@@ -398,6 +416,12 @@ export class AudioMixerEngine {
     } catch {
       // Already disconnected.
     }
+    try {
+      nodes.programSend.disconnect();
+      nodes.talkbackSend.disconnect();
+    } catch {
+      // Already disconnected.
+    }
     if (nodes.stream) this.streamOwners.delete(nodes.stream);
     if (nodes.element) {
       this.elementOwners.delete(nodes.element);
@@ -417,6 +441,7 @@ export class AudioMixerEngine {
       volume: n.config.volume,
       muted: n.config.muted,
       solo: n.config.solo,
+      onProgram: n.config.onProgram,
       connected: true,
       level: n.level,
     }));
@@ -432,6 +457,7 @@ export class AudioMixerEngine {
       volume: n.config.volume,
       muted: n.config.muted,
       solo: n.config.solo,
+      onProgram: n.config.onProgram,
       connected: true,
       level: n.level,
     };
@@ -457,6 +483,16 @@ export class AudioMixerEngine {
     this.pendingConfig.set(id, config);
     this.applyConfig(id, config);
     this.applySolo();
+  }
+
+  /**
+   * Hold a channel off the program mix (false) or put it back (true). An
+   * off-program channel still feeds the director's headphone monitor.
+   */
+  setOnProgram(id: string, onProgram: boolean): void {
+    const config = { ...this.pendingConfig.get(id), onProgram };
+    this.pendingConfig.set(id, config);
+    this.applyConfig(id, config);
   }
 
   setMasterVolume(volume: number): void {
@@ -567,6 +603,7 @@ export class AudioMixerEngine {
       volume: options.volume ?? stored.volume ?? 1,
       muted: options.muted ?? stored.muted ?? false,
       solo: options.solo ?? stored.solo ?? false,
+      onProgram: options.onProgram ?? stored.onProgram ?? true,
     };
     this.pendingConfig.set(id, { ...stored, ...config });
 
@@ -576,6 +613,10 @@ export class AudioMixerEngine {
     const fader = ctx.createGain();
     const mute = ctx.createGain();
     const duck = ctx.createGain();
+    const programSend = ctx.createGain();
+    const talkbackSend = ctx.createGain();
+    programSend.gain.value = config.onProgram ? 1 : 0;
+    talkbackSend.gain.value = config.onProgram ? 0 : 1;
 
     let filter: BiquadFilterNode | null = null;
     if (kind === 'mic') {
@@ -591,7 +632,10 @@ export class AudioMixerEngine {
     analyser.connect(fader);
     fader.connect(mute);
     mute.connect(duck);
-    duck.connect(bus);
+    duck.connect(programSend);
+    programSend.connect(bus);
+    duck.connect(talkbackSend);
+    if (this.monitorGain) talkbackSend.connect(this.monitorGain);
 
     const nodes: ChannelNodes = {
       id,
@@ -604,6 +648,8 @@ export class AudioMixerEngine {
       fader,
       mute,
       duck,
+      programSend,
+      talkbackSend,
       stream: null,
       element: null,
       prevElementMuted: false,
@@ -628,6 +674,11 @@ export class AudioMixerEngine {
     }
     if (config.muted !== undefined) nodes.config.muted = config.muted;
     if (config.solo !== undefined) nodes.config.solo = config.solo;
+    if (config.onProgram !== undefined) {
+      nodes.config.onProgram = config.onProgram;
+      nodes.programSend.gain.setTargetAtTime(config.onProgram ? 1 : 0, this.ctx.currentTime, 0.02);
+      nodes.talkbackSend.gain.setTargetAtTime(config.onProgram ? 0 : 1, this.ctx.currentTime, 0.02);
+    }
     if (config.name !== undefined) nodes.name = config.name;
     this.applySolo();
   }

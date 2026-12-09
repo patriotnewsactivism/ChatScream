@@ -3,14 +3,30 @@ import type { StudioStageProps } from './studioTypes';
 import CanvasCompositor from '../CanvasCompositor';
 import ProgramPreview from '../ProgramPreview';
 import ScreamOverlay from '../ScreamOverlay';
+import { GuestDragGhost, GuestTray, StageDropZones, StagedTakeBar, type GuestDragState } from '../GuestStage';
+import { useState } from 'react';
 import { FlipHorizontal2, Layers, Mic, MicOff, Monitor, Scale, Scissors, Subtitles, Users, Video, VideoOff, Zap } from 'lucide-react';
 
 export const StudioStage: FC<StudioStageProps> = (props) => {
-  const { activeAudioId, activeBackgroundUrl, activeCitation, activeImageUrl, activeScene, activeScream, activeVideoUrl, avatarStreams, assets, branding, cameraStream, canvasFrameRate, canvasRef, canvasResolution, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, cycleCanvasResolution, engineGraphics, flipCamera, graphicsState, guestConnections, handleMultiviewTake, isMicMuted, isMirrored, isMobile, layout, multiviewEnabled, openGuestInvite, previewCanvasRef, saveClip, screamQueue, screenStream, setIsMicMuted, setIsMirrored, setShowGuestInvite, setShowScreamDemo, showGuestInvite, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoVolume } = props;
+  const { activeAudioId, activeBackgroundUrl, activeCitation, activeImageUrl, activeScene, activeScream, activeVideoUrl, avatarStreams, assets, branding, cameraStream, canvasFrameRate, canvasRef, canvasResolution, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, cycleCanvasResolution, engineGraphics, flipCamera, graphicsState, guestConnections, guestQuality, guestStage, handleMultiviewTake, isMicMuted, isMirrored, isMobile, layout, multiviewEnabled, openGuestInvite, previewCanvasRef, saveClip, screamQueue, screenStream, setIsMicMuted, setIsMirrored, setShowGuestInvite, setShowScreamDemo, showGuestInvite, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoVolume } = props;
+  const [guestDrag, setGuestDrag] = useState<GuestDragState | null>(null);
+  const guestControls = (
+    <>
+      <StagedTakeBar stage={guestStage} previewVisible={multiviewEnabled} />
+      <GuestTray guests={guestConnections} quality={guestQuality} stage={guestStage} onDrag={setGuestDrag} />
+      <GuestDragGhost drag={guestDrag} name={guestConnections.find((g) => g.id === guestDrag?.guestId)?.displayName} />
+    </>
+  );
   return multiviewEnabled ? (
     // ── Switcher-style Program / Preview split ──
     <div className="w-full space-y-2">
+      <div className="relative">
       <ProgramPreview
+        guestStreams={guestConnections.map((g) => ({ id: g.id, stream: g.stream, displayName: g.displayName }))}
+        avatarStreams={avatarStreams}
+        controlledPreviewScene={guestStage.staged ?? undefined}
+        takeNonce={guestStage.takeNonce}
+        takeTransition={guestStage.transition}
         programLayout={layout}
         programScene={activeScene || null}
         cameraStream={cameraStream}
@@ -34,6 +50,9 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
         caption={captionsOn && captionGraphics.enabled ? caption : null}
         captionGraphics={captionGraphics}
       />
+      <StageDropZones drag={guestDrag} />
+      </div>
+      {guestControls}
       {/* HTML/CSS Scream Overlay over multiview */}
       <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
       {/* Quick controls bar (below multiview) */}
@@ -121,6 +140,7 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
     // ── Single canvas (original behavior) ──
     // On phones the controls sit *below* the canvas instead of floating on it:
     // wrapped onto three rows they covered most of a 16:9 preview.
+    <div className="w-full space-y-2">
     <div className={`relative w-full ${isMobile ? 'shrink-0 space-y-2' : ''}`}>
     <div
       className="relative w-full"
@@ -154,7 +174,10 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
         chromaKey={chromaKey}
         caption={captionsOn && captionGraphics.enabled ? caption : null}
         captionGraphics={captionGraphics}
+        takeNonce={guestStage.takeNonce}
+        takeTransition={guestStage.transition}
       />
+      <StageDropZones drag={guestDrag} />
 
       {/* HTML/CSS Scream Overlay (replaces canvas-based rendering) */}
       <ScreamOverlay alert={activeScream} onDismiss={() => screamQueue.dismissActive()} />
@@ -290,6 +313,8 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
           <Zap size={18} />
         </button>
       </div>
+    </div>
+    {guestControls}
     </div>
   );
 };

@@ -45,8 +45,12 @@ export const PORTRAIT_TEXT_Y = 1560;
 
 /**
  * Re-stage landscape layers into the 9:16 portrait composition. Rules:
- * - background layers (id `__bg`) and camera layers go full-bleed
- *   portrait — the camera is the hero on a phone screen;
+ * - a layer with an explicit `portraitRect` (guest layouts) is placed
+ *   exactly there;
+ * - background layers (id `__bg`) and a single camera layer go
+ *   full-bleed portrait — the camera is the hero on a phone screen;
+ * - several camera layers with no explicit rect (host + guests) stack
+ *   as equal full-width rows in zIndex order instead of overlapping;
  * - screen / video / image content becomes a 16:9 card in the upper
  *   area, so it is never cropped;
  * - text layers move to the bottom band;
@@ -55,7 +59,28 @@ export const PORTRAIT_TEXT_Y = 1560;
  * The input array is never mutated.
  */
 export function buildPortraitLayers(layers: RenderLayer[]): RenderLayer[] {
+  // Camera layers with no explicit portrait rect. One camera is the hero
+  // (full-bleed); several (host + guests) stack as equal rows instead of
+  // all drawing full-bleed on top of each other.
+  const autoCameras = layers
+    .filter((l) => l.kind === 'camera' && !l.portraitRect)
+    .sort((a, b) => a.zIndex - b.zIndex);
+  const rowOf = new Map<RenderLayer, number>();
+  if (autoCameras.length > 1) autoCameras.forEach((l, i) => rowOf.set(l, i));
+  const rowH = autoCameras.length > 1 ? PORTRAIT_FORMAT.height / autoCameras.length : 0;
+
   return layers.map((layer) => {
+    if (layer.portraitRect) {
+      const r = layer.portraitRect;
+      return {
+        ...layer,
+        x: Math.round(r.x * PORTRAIT_FORMAT.width),
+        y: Math.round(r.y * PORTRAIT_FORMAT.height),
+        width: Math.round(r.width * PORTRAIT_FORMAT.width),
+        height: Math.round(r.height * PORTRAIT_FORMAT.height),
+        cover: layer.kind === 'camera' ? true : layer.cover,
+      };
+    }
     if (layer.id === '__bg') {
       return {
         ...layer,
@@ -63,6 +88,17 @@ export function buildPortraitLayers(layers: RenderLayer[]): RenderLayer[] {
         y: 0,
         width: PORTRAIT_FORMAT.width,
         height: PORTRAIT_FORMAT.height,
+      };
+    }
+    if (layer.kind === 'camera' && rowOf.has(layer)) {
+      const row = rowOf.get(layer) as number;
+      return {
+        ...layer,
+        x: 0,
+        y: Math.round(row * rowH),
+        width: PORTRAIT_FORMAT.width,
+        height: Math.round(rowH),
+        cover: true,
       };
     }
     if (layer.kind === 'camera') {
