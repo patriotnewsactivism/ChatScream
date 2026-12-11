@@ -155,8 +155,9 @@ const parseAllowedOrigins = () => {
     .map((origin) => origin.trim())
     .filter(Boolean);
   const appBaseUrl = String(process.env.APP_BASE_URL || '').trim();
-  // Hard-coded fallback origins (dev + production domain).
-  // For any Vercel preview or custom domain, set CORS_ORIGINS in the Cloud Run service environment.
+  // Hard-coded fallback origins (dev + production + fallback domains).
+  // Vercel preview deployments of this project are allowed by pattern below;
+  // any other custom domain goes in CORS_ORIGINS.
   const defaults = [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
@@ -164,6 +165,7 @@ const parseAllowedOrigins = () => {
     'http://127.0.0.1:8787',
     'https://chatscream.live',
     'https://www.chatscream.live',
+    'https://chatscream.donmatthews.live',
   ];
   const allOrigins = new Set();
   [...defaults, ...configuredOrigins, appBaseUrl].forEach((origin) =>
@@ -174,10 +176,16 @@ const parseAllowedOrigins = () => {
 
 const allowedOrigins = parseAllowedOrigins();
 
+// Vercel preview URLs for this project change every deployment
+// (chatscream-<hash>-don-matthews.vercel.app, chatscream-git-<branch>-don-matthews.vercel.app),
+// so they cannot be listed in CORS_ORIGINS ahead of time. Allow that exact
+// project/team pattern only; other vercel.app origins stay blocked.
+const VERCEL_PREVIEW_ORIGIN = /^https:\/\/chatscream(?:-[a-z0-9-]+)?-don-matthews\.vercel\.app$/;
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.has(origin)) {
+      if (!origin || allowedOrigins.has(origin) || VERCEL_PREVIEW_ORIGIN.test(origin)) {
         callback(null, true);
         return;
       }

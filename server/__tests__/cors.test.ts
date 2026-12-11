@@ -65,6 +65,64 @@ describe('CORS origin allowlist', () => {
     }
   });
 
+  it('allows the donmatthews.live fallback domain by default', async () => {
+    const { server, baseUrl } = await startServer();
+
+    try {
+      const response = await fetch(`${baseUrl}/api/health`, {
+        headers: {
+          Origin: 'https://chatscream.donmatthews.live',
+        },
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('access-control-allow-origin')).toBe(
+        'https://chatscream.donmatthews.live',
+      );
+    } finally {
+      server.close();
+    }
+  });
+
+  it('allows Vercel preview deployments of this project', async () => {
+    const { server, baseUrl } = await startServer();
+
+    try {
+      for (const origin of [
+        'https://chatscream-4v6fpou96-don-matthews.vercel.app',
+        'https://chatscream-git-fix-cors-don-matthews.vercel.app',
+      ]) {
+        const response = await fetch(`${baseUrl}/api/health`, {
+          headers: { Origin: origin },
+        });
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  it('blocks other vercel.app origins', async () => {
+    const { server, baseUrl } = await startServer();
+
+    try {
+      for (const origin of [
+        'https://chatscream-abc123-someone-else.vercel.app',
+        'https://otherapp-abc123-don-matthews.vercel.app',
+      ]) {
+        const response = await fetch(`${baseUrl}/api/health`, {
+          headers: { Origin: origin },
+        });
+
+        expect(response.status).toBe(500);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
   it('blocks non-allowlisted origins', async () => {
     process.env.CORS_ORIGINS = 'https://studio.example.com';
 
