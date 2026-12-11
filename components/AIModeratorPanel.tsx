@@ -5,7 +5,7 @@ import type {
   AIModeratorUsage,
 } from '../services/aiModeratorService';
 
-interface AIModeratorPanelProps {
+export interface AIModeratorPanelProps {
   config: AIModeratorConfig;
   usage?: AIModeratorUsage | null;
   available: boolean;

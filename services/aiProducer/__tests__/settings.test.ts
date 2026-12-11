@@ -12,16 +12,19 @@ describe('aiProducer settings', () => {
     localStorage.clear();
   });
 
-  it('defaults to suggest-only, auto-execute off, no provider', () => {
+  it('defaults to every capability enabled, full permissions and the OpenRouter brain', () => {
     const settings = defaultAIProducerSettings();
-    expect(settings.providerId).toBe('none');
+    expect(settings.providerId).toBe('openrouter');
     for (const capability of Object.values(settings.capabilities)) {
       expect(capability.enabled).toBe(true);
-      expect(capability.permissions).toEqual(['suggest']);
-      expect(capability.autoExecute).toBe(false);
+      expect(capability.permissions).toEqual(['suggest', 'act', 'on-air']);
+      expect(capability.autoExecute).toBe(true);
     }
     expect(capabilityHasPermission(settings, 'director', 'suggest')).toBe(true);
-    expect(capabilityHasPermission(settings, 'director', 'on-air')).toBe(false);
+    expect(capabilityHasPermission(settings, 'director', 'act')).toBe(true);
+    // `on-air` lets a capability PROPOSE a sensitive action; the action
+    // itself still needs a human approval in the queue.
+    expect(capabilityHasPermission(settings, 'director', 'on-air')).toBe(true);
   });
 
   it('round-trips through localStorage', () => {
@@ -38,7 +41,7 @@ describe('aiProducer settings', () => {
 
   it('falls back to defaults on corrupt or partial stored settings', () => {
     localStorage.setItem(AI_PRODUCER_SETTINGS_KEY, '{not json');
-    expect(loadAIProducerSettings().providerId).toBe('none');
+    expect(loadAIProducerSettings().providerId).toBe('openrouter');
     localStorage.setItem(
       AI_PRODUCER_SETTINGS_KEY,
       JSON.stringify({ providerId: 'mock', capabilities: { director: { enabled: false } } }),
@@ -46,7 +49,7 @@ describe('aiProducer settings', () => {
     const loaded = loadAIProducerSettings();
     expect(loaded.providerId).toBe('mock');
     expect(loaded.capabilities.director.enabled).toBe(false);
-    expect(loaded.capabilities.director.permissions).toEqual(['suggest']);
+    expect(loaded.capabilities.director.permissions).toEqual(['suggest', 'act', 'on-air']);
     expect(loaded.capabilities.audio.enabled).toBe(true);
   });
 });

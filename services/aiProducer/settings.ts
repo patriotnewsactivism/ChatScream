@@ -1,13 +1,24 @@
 /**
  * AI broadcast producer — per-capability settings (Assembly Bible item 22).
  *
- * Persisted to localStorage. Defaults are deliberately conservative:
- * every capability is enabled for suggestions only (`suggest` permission),
- * auto-execute is off everywhere, and no capability holds the `on-air`
- * permission until the director grants it. Sensitive actions still need
- * a manual approval for every single execution even after `on-air` is
- * granted — the permission only lets the action be *proposed* into the
- * approval queue.
+ * Persisted to localStorage.
+ *
+ * DEFAULTS: the AI talent is ON. Every capability ships enabled, holding
+ * all three permissions (`suggest`, `act`, `on-air`), with auto-execute
+ * turned on, and the provider defaults to the OpenRouter studio brain.
+ * That is what "enable everything for the AI co-host, producer and anchor"
+ * means in practice: the roles work out of the box instead of waiting for
+ * the director to hand-grant each one.
+ *
+ * The ONE thing still gated is execution of a SENSITIVE action (anything
+ * with an on-air effect). Those go into the manual approval queue and run
+ * only after a human approves that specific queued item, every time. The
+ * `on-air` permission lets a capability *propose* such an action; it never
+ * lets it fire unattended. That gate is the difference between an
+ * assistant and an autonomous director, and it is not a toggle.
+ *
+ * Anything the operator switches off is remembered: a stored setting wins
+ * over these defaults.
  */
 import {
   AI_CAPABILITIES,
@@ -23,14 +34,14 @@ export const DEFAULT_COOLDOWN_MS = 30_000;
 
 export const defaultCapabilitySettings = (): CapabilitySettings => ({
   enabled: true,
-  permissions: ['suggest'],
-  autoExecute: false,
+  permissions: ['suggest', 'act', 'on-air'],
+  autoExecute: true,
 });
 
 export const defaultAIProducerSettings = (): AIProducerSettings => {
   const capabilities = {} as Record<AICapabilityId, CapabilitySettings>;
   for (const id of AI_CAPABILITIES) capabilities[id] = defaultCapabilitySettings();
-  return { providerId: 'none', capabilities, cooldownMs: DEFAULT_COOLDOWN_MS };
+  return { providerId: 'openrouter', capabilities, cooldownMs: DEFAULT_COOLDOWN_MS };
 };
 
 const isPermission = (v: unknown): v is ProducerPermission =>
@@ -66,7 +77,8 @@ export const loadAIProducerSettings = (): AIProducerSettings => {
       }
     }
     return {
-      providerId: p.providerId === 'mock' ? 'mock' : 'none',
+      providerId:
+        p.providerId === 'mock' ? 'mock' : p.providerId === 'openrouter' ? 'openrouter' : 'none',
       capabilities,
       cooldownMs:
         typeof p.cooldownMs === 'number' && p.cooldownMs >= 0

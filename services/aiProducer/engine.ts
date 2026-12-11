@@ -50,10 +50,11 @@ import {
   detectTranslationNeeds,
   type DetectorFinding,
 } from './detectors';
-import type {
-  AICapabilityId,
-  AIProducerSettings,
-  ProducerSuggestion,
+import {
+  PRODUCER_PERMISSIONS,
+  type AICapabilityId,
+  type AIProducerSettings,
+  type ProducerSuggestion,
 } from './types';
 
 export interface AIProducerInputs {
@@ -98,6 +99,8 @@ export interface AIProducerEngineOptions {
   /** Persist settings changes. Defaults to the localStorage writer. */
   persistSettings?: boolean;
   approvalTtlMs?: number;
+  /** Session token for the server's /api/ai/* routes (the studio brain). */
+  authToken?: string;
 }
 
 /** Payload keys that identify a suggestion's target (stable across ticks). */
@@ -129,6 +132,7 @@ export class AIProducerEngine {
   private readonly now: () => number;
   private readonly persistSettings: boolean;
   private readonly queue: ApprovalQueue;
+  private authToken: string;
   private suggestions: ProducerSuggestion[] = [];
   private suggestionToApproval = new Map<string, string>();
   private recentKeys = new Map<string, number>();
@@ -136,8 +140,10 @@ export class AIProducerEngine {
 
   constructor(options: AIProducerEngineOptions = {}) {
     this.settings = options.settings ?? loadAIProducerSettings();
+    this.authToken = String(options.authToken || '').trim();
     this.provider =
-      options.provider ?? createAIProducerProvider(this.settings.providerId);
+      options.provider ??
+      createAIProducerProvider(this.settings.providerId, { authToken: this.authToken });
     this.executors = options.executors ?? {};
     this.now = options.now ?? Date.now;
     this.persistSettings = options.persistSettings ?? true;
@@ -175,7 +181,7 @@ export class AIProducerEngine {
   updateSettings(patch: Partial<AIProducerSettings>): void {
     this.settings = { ...this.settings, ...patch };
     if (patch.providerId && patch.providerId !== this.provider.id) {
-      this.provider = createAIProducerProvider(patch.providerId);
+      this.provider = createAIProducerProvider(patch.providerId, { authToken: this.authToken });
     }
     if (this.persistSettings) saveAIProducerSettings(this.settings);
   }
@@ -194,6 +200,41 @@ export class AIProducerEngine {
 
   setProvider(provider: AIProducerProvider): void {
     this.provider = provider;
+  }
+
+  /**
+   * Update the session token used by the brain provider.
+   *
+   * The studio mounts before a session exists, so the engine is built with
+   * no token and the brain starts unavailable. When the session arrives the
+   * provider has to be rebuilt, otherwise the panel keeps saying "paused"
+   * for the rest of the session.
+   */
+  setAuthToken(authToken: string): void {
+    const next = String(authToken || '').trim();
+    if (next === this.authToken) return;
+    this.authToken = next;
+    if (this.settings.providerId === 'openrouter') {
+      this.provider = createAIProducerProvider('openrouter', { authToken: this.authToken });
+    }
+  }
+
+  /**
+   * Turn the whole AI staff on: every capability enabled, holding all
+   * permissions, with auto-act on. Sensitive (on-air) actions still land
+   * in the approval queue — this enables the roles, it does not remove
+   * the human gate.
+   */
+  enableAllCapabilities(): void {
+    const capabilities = { ...this.settings.capabilities };
+    for (const id of Object.keys(capabilities) as AICapabilityId[]) {
+      capabilities[id] = {
+        enabled: true,
+        permissions: [...PRODUCER_PERMISSIONS],
+        autoExecute: true,
+      };
+    }
+    this.updateSettings({ capabilities });
   }
 
   setExecutors(executors: AIProducerExecutors): void {

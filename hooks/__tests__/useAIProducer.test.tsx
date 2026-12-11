@@ -119,11 +119,21 @@ describe('useAIProducer', () => {
     expect(result.current.suggestions).toHaveLength(1);
   });
 
-  it('reports the provider as unavailable with no provider configured', () => {
+  it('defaults to the OpenRouter brain and reports it unavailable without a session', () => {
     const { result } = renderHook(() =>
       useAIProducer({ inputs: inputs(), persistSettings: false }),
     );
-    expect(result.current.provider.id).toBe('none');
+    // The studio brain is the default provider; with no auth token it is
+    // present but unavailable, and the heuristic detectors keep running.
+    expect(result.current.provider.id).toBe('openrouter');
     expect(result.current.providerAvailable).toBe(false);
+  });
+
+  it('reports the OpenRouter brain as available once a session token exists', () => {
+    const { result } = renderHook(() =>
+      useAIProducer({ inputs: inputs(), persistSettings: false, authToken: 'session-token' }),
+    );
+    expect(result.current.provider.id).toBe('openrouter');
+    expect(result.current.providerAvailable).toBe(true);
   });
 });

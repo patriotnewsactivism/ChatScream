@@ -32,6 +32,8 @@
  * are minted per connect and held only for the life of the session.
  */
 
+import { requestAnamSession } from './aiClient';
+
 /** Typed failure from a provider adapter. `code` is what the UI switches on. */
 export class AvatarProviderError extends Error {
   code: 'not-configured' | 'not-implemented' | 'connect-failed' | 'disconnected';
@@ -189,110 +191,102 @@ export class MockAvatarProvider implements AvatarProvider {
 // ── Anam provider (stub — session endpoint owed) ─────────────────────────
 
 /**
- * Anam session endpoint response (server-side minting). The server holds
- * the Anam API key and returns only a short-lived session token; the
- * client never sees the key.
+ * Anam session response (minted server-side). The server holds the Anam
+ * API key and returns only a short-lived session token plus the
+ * signalling details needed to attach media; the client never sees a key.
  */
 export interface AnamSessionResponse {
   sessionToken: string;
-  /** Room / stream URL to attach media from, when the server knows it. */
+  /** Absolute wss:// signalling URL to attach media from. */
   roomUrl?: string;
+  signalingUrl?: string | null;
+  sessionId?: string;
+  anamPersonaId?: string;
+  engineHost?: string | null;
+  engineProtocol?: string | null;
+  clientConfig?: Record<string, unknown> | null;
+  iceServers?: unknown;
 }
 
 export interface AnamProviderConfig {
   /**
-   * Server-side session endpoint, e.g. `/api/avatar/anam/session`
-   * (relative to the API host). Unset = Anam is not configured.
-   * There is deliberately NO apiKey field here: the key lives on the
-   * server and must never enter client code or a Vite bundle.
+   * Session token for this app's `/api/avatar/anam/session` route. The
+   * Anam API key itself lives on the server and never enters client code.
+   * With no token the adapter reports not-configured and the studio keeps
+   * working on the mock feed.
    */
+  authToken?: string;
+  /** Override the session route (custom deployments / tests). */
   sessionEndpoint?: string;
   /** fetch implementation, for tests. Defaults to global fetch. */
   fetchImpl?: typeof fetch;
 }
 
 /**
- * Anam adapter stub. With no `sessionEndpoint` configured it reports
- * not-configured and `connect()` rejects `not-configured` — the studio
- * shows the provider as unavailable and keeps the mock feed. With an
- * endpoint configured it mints a session token from the server; media
- * attach (Anam SDK / LiveKit room join) is still owed work, so a minted
- * session returns `stream: null` and `status: 'degraded'` until that
- * lands — it never pretends to have video it does not have.
+ * Anam adapter — the avatar face of the AI Anchor and AI Co-Host.
+ *
+ * Anam runs the WebRTC media path in its own cloud, so there is no TURN
+ * server, no port mapping and no GPU on our side. A minted session gives
+ * us a session token plus an absolute wss:// signalling URL; the media
+ * attach itself (Anam's WebRTC client) is a separate, isolated step, so a
+ * minted session reports `stream: null` and `status: 'degraded'` until
+ * that lands. It never pretends to have video it does not have.
  */
 export class AnamAvatarProvider implements AvatarProvider {
   readonly id = 'anam';
   readonly displayName = 'Anam';
+  private readonly authToken: string;
   private readonly sessionEndpoint?: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(config: AnamProviderConfig = {}) {
+    this.authToken = String(config.authToken || '').trim();
     this.sessionEndpoint = config.sessionEndpoint?.trim() || undefined;
     this.fetchImpl = config.fetchImpl ?? fetch;
   }
 
   isConfigured(): boolean {
-    return Boolean(this.sessionEndpoint);
+    return this.authToken.length > 0 || Boolean(this.sessionEndpoint);
   }
 
   async connect(personaId: string, options?: AvatarConnectOptions): Promise<AvatarSession> {
-    if (!this.sessionEndpoint) {
+    if (!this.isConfigured()) {
       throw new AvatarProviderError(
         this.id,
         'not-configured',
-        'Anam is not configured: no server-side session endpoint is set. ' +
-          'Set ANAM_SESSION_ENDPOINT on the API server (the Anam API key stays server-side) ' +
-          'or use the mock avatar feed.',
+        'Anam is not configured: the studio has no session token for the avatar session route. ' +
+          'Sign in, or run avatars on the mock feed.',
       );
     }
-    let res: Response;
+
+    let payload: AnamSessionResponse;
     try {
-      res = await this.fetchImpl(this.sessionEndpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          personaId,
-          avatarId: options?.avatarId,
-          feedUrl: options?.feedUrl,
-          roomName: options?.roomName,
-        }),
-      });
+      payload = this.sessionEndpoint
+        ? await this.mintFromCustomEndpoint(personaId, options)
+        : await requestAnamSession(this.authToken, personaId);
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'network error';
+      // The concurrent-session limit is a recoverable "close an anchor"
+      // state, not a broken provider — surface it as its own code.
+      const code = /concurrent session|session limit/i.test(message) ? 'disconnected' : 'connect-failed';
+      throw new AvatarProviderError(this.id, code, `Anam session minting failed: ${message}`);
+    }
+
+    if (!payload?.sessionToken) {
       throw new AvatarProviderError(
         this.id,
         'connect-failed',
-        `Anam session minting failed: ${err instanceof Error ? err.message : 'network error'}`,
+        'Anam returned no session token.',
       );
     }
-    if (!res.ok) {
-      throw new AvatarProviderError(
-        this.id,
-        'connect-failed',
-        `Anam session minting failed: server returned ${res.status}`,
-      );
-    }
-    let data: unknown;
-    try {
-      data = await res.json();
-    } catch {
-      throw new AvatarProviderError(this.id, 'connect-failed', 'Anam session minting failed: bad response');
-    }
-    const session = data as Partial<AnamSessionResponse>;
-    if (!session || typeof session.sessionToken !== 'string' || !session.sessionToken) {
-      throw new AvatarProviderError(
-        this.id,
-        'connect-failed',
-        'Anam session minting failed: server returned no session token',
-      );
-    }
-    // Media attach is owed: the Anam SDK / LiveKit room join is not wired
-    // yet, so this session carries the token but no video. The compositor
-    // shows the avatar placeholder until that lands.
+
     return {
       provider: this.id,
       personaId,
-      sessionToken: session.sessionToken,
-      roomUrl: typeof session.roomUrl === 'string' ? session.roomUrl : undefined,
+      sessionToken: payload.sessionToken,
+      roomUrl: payload.signalingUrl || payload.roomUrl,
+      // Media attach (Anam WebRTC client) is owed work; a minted session
+      // is real but has no MediaStream yet.
       stream: null,
       hasMedia: false,
       status: 'degraded',
@@ -300,21 +294,50 @@ export class AnamAvatarProvider implements AvatarProvider {
     };
   }
 
+  private async mintFromCustomEndpoint(
+    personaId: string,
+    options?: AvatarConnectOptions,
+  ): Promise<AnamSessionResponse> {
+    const res = await this.fetchImpl(this.sessionEndpoint as string, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(this.authToken ? { authorization: `Bearer ${this.authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        personaId,
+        avatarId: options?.avatarId,
+        feedUrl: options?.feedUrl,
+        roomName: options?.roomName,
+      }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`Anam session route returned ${res.status}: ${text.slice(0, 200)}`);
+    }
+    return (await res.json()) as AnamSessionResponse;
+  }
+
   disconnect(session: AvatarSession): void {
+    // The session token expires on its own. Anam also caps concurrent
+    // sessions per organisation, so taking an anchor off stage frees its
+    // slot as soon as the session is dropped here.
     session.status = 'ended';
   }
 
   async speak(_session: AvatarSession, _text: string): Promise<void> {
-    // No speak path until the Anam session media is attached; the
-    // teleprompter remains the source of truth for the script.
+    // Speaking goes through the Anam session's own WebRTC channel once
+    // media is attached; the teleprompter remains the script of record.
   }
 }
 
 // ── Factory ──────────────────────────────────────────────────────────────
 
 export type AvatarProviderFactoryOptions = {
-  /** Server-side Anam session endpoint; unset keeps Anam unconfigured. */
+  /** Server-side Anam session endpoint; unset uses this app's own route. */
   anamSessionEndpoint?: string;
+  /** Session token for the avatar session route. */
+  authToken?: string;
 };
 
 /**
@@ -328,7 +351,10 @@ export function createAvatarProvider(
 ): AvatarProvider {
   switch (providerId) {
     case 'anam':
-      return new AnamAvatarProvider({ sessionEndpoint: options.anamSessionEndpoint });
+      return new AnamAvatarProvider({
+        sessionEndpoint: options.anamSessionEndpoint,
+        authToken: options.authToken,
+      });
     case 'mock':
     default:
       return new MockAvatarProvider();

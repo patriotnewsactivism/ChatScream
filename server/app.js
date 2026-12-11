@@ -76,12 +76,18 @@ import { getIceServers } from './services/rtcConfig.js';
 import { audit } from './services/auditLog.js';
 import {
   analyzeStreamContentWithAi,
+  generateAnchorSegment,
   generateChatResponseWithAi,
+  generateCoHostLine,
   generateFreeformContent,
   generateStreamMetadataWithAi,
   generateViralPackageWithAi,
+  getBrainInfo,
   moderateMessageWithAi,
+  suggestProducerActions,
+  translateCaption,
 } from './ai.js';
+import { AnamError, getAnamInfo, mintAnamSession } from './avatar/anam.js';
 import commercialRouter from './commercial/router.js';
 import broadcastRouter from './commercial/broadcastRouter.js';
 import publicCommercialRouter from './commercial/publicRouter.js';
@@ -767,6 +773,116 @@ app.post(
 
     const result = await analyzeStreamContentWithAi(recentChat, streamTitle, streamTopic);
     res.json(result);
+  }),
+);
+
+
+// ── AI talent routes ────────────────────────────────────────────────────────
+// One brain (OpenRouter), three roles: AI Producer, AI Co-Host, AI Anchor.
+// Every route degrades to a safe local answer instead of a 5xx so a brain
+// outage never takes the studio off air.
+
+app.get(
+  '/api/ai/brain',
+  requireAuth,
+  asyncHandler(async (_req, res) => {
+    res.json(getBrainInfo());
+  }),
+);
+
+app.post(
+  '/api/ai/producer/suggest',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const capability = String(req.body?.capability || 'director').trim();
+    const prompt = String(req.body?.prompt || '').trim();
+    const context =
+      req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+        ? req.body.context
+        : {};
+    const suggestions = await suggestProducerActions({ capability, context, prompt });
+    res.json({ suggestions, capability });
+  }),
+);
+
+app.post(
+  '/api/ai/translate',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const text = String(req.body?.text || '').trim();
+    const targetLang = String(req.body?.targetLang || '').trim();
+    if (!text || !targetLang) {
+      res.status(400).json({ message: 'text and targetLang are required.' });
+      return;
+    }
+    res.json(await translateCaption(text, targetLang));
+  }),
+);
+
+app.post(
+  '/api/ai/cohost/line',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const persona = String(req.body?.persona || 'co-host').trim();
+    const context =
+      req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+        ? req.body.context
+        : {};
+    res.json(await generateCoHostLine({ context, prompt, persona }));
+  }),
+);
+
+app.post(
+  '/api/ai/anchor/segment',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const persona = String(req.body?.persona || 'anchor').trim();
+    const context =
+      req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+        ? req.body.context
+        : {};
+    res.json(await generateAnchorSegment({ context, prompt, persona }));
+  }),
+);
+
+// ── Anam avatar sessions ────────────────────────────────────────────────────
+// The Anam key never leaves this server. The client receives a short-lived
+// session token plus signalling details and attaches media itself.
+
+app.get(
+  '/api/avatar/anam/status',
+  requireAuth,
+  asyncHandler(async (_req, res) => {
+    res.json(getAnamInfo());
+  }),
+);
+
+app.post(
+  '/api/avatar/anam/session',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const personaId = String(req.body?.personaId || '').trim();
+    if (!personaId) {
+      res.status(400).json({ message: 'personaId is required.' });
+      return;
+    }
+    try {
+      const session = await mintAnamSession({
+        personaId,
+        avatarId: req.body?.avatarId ? String(req.body.avatarId) : undefined,
+        voiceId: req.body?.voiceId ? String(req.body.voiceId) : undefined,
+        languageCode: req.body?.languageCode ? String(req.body.languageCode) : undefined,
+      });
+      res.json(session);
+    } catch (err) {
+      if (err instanceof AnamError) {
+        res.status(err.status).json({ message: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
   }),
 );
 

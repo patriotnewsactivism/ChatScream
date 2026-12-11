@@ -11,13 +11,18 @@
  *   the heuristic detectors keep working. No API keys, no network calls.
  * - `MockAIProducerProvider` — deterministic, offline stand-in for tests
  *   and development. Its translations are clearly marked mock output.
+ * - `OpenRouterAIProducerProvider` — the live studio brain. It calls the
+ *   server's `/api/ai/*` routes with the user's session token; the
+ *   OpenRouter key lives only on the server and never enters this bundle.
  *
- * A real provider (server-side, keys never in a client bundle) plugs in
- * here by implementing the same interface — see services/aiClient.ts and
- * server/ai.js for the existing server-side AI routes. Wiring one is
- * live work still owed; this module deliberately contains no credentials
- * and no HTTP calls to any model endpoint.
+ * This module deliberately contains no credentials. Every network call
+ * goes through services/aiClient.ts, which attaches the session token.
  */
+
+import {
+  requestProducerSuggestions,
+  requestTranslation,
+} from '../aiClient';
 
 export interface ProducerModelContext {
   capability: string;
@@ -90,7 +95,80 @@ export class MockAIProducerProvider implements AIProducerProvider {
   }
 }
 
-export type AIProducerProviderId = 'none' | 'mock';
+/**
+ * The live studio brain: OpenRouter, reached through this app's server.
+ *
+ * The provider is "available" as soon as the studio has a session token —
+ * whether OpenRouter itself answers is the server's business, and a model
+ * outage surfaces as an empty suggestion list (the heuristic detectors
+ * keep running) rather than a broken panel.
+ */
+export class OpenRouterAIProducerProvider implements AIProducerProvider {
+  readonly id = 'openrouter';
+  readonly label = 'OpenRouter (studio brain)';
+  readonly available: boolean;
+  readonly unavailableReason?: string;
+  private readonly authToken: string;
 
-export const createAIProducerProvider = (id: AIProducerProviderId): AIProducerProvider =>
-  id === 'mock' ? new MockAIProducerProvider() : new NoAIProducerProvider();
+  constructor(config: AIProducerProviderConfig = {}) {
+    this.authToken = String(config.authToken || '').trim();
+    this.available = this.authToken.length > 0;
+    if (!this.available) {
+      this.unavailableReason =
+        'Sign in to use the studio brain. Suggestions and translation resume once a session is active.';
+    }
+  }
+
+  async suggest(input: ProducerModelContext): Promise<ModelSuggestion[]> {
+    if (!this.available) return [];
+    try {
+      const result = await requestProducerSuggestions(
+        this.authToken,
+        input.capability,
+        input.context,
+        input.prompt,
+      );
+      return (result?.suggestions || []).map((item) => ({
+        title: item.title,
+        detail: item.detail,
+        confidence:
+          typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+            ? Math.min(1, Math.max(0, item.confidence))
+            : 0.5,
+        actionId: item.actionId,
+      }));
+    } catch {
+      // A brain outage must never break the producer: heuristics carry on.
+      return [];
+    }
+  }
+
+  async translate(text: string, targetLang: string): Promise<string> {
+    if (!this.available) throw new Error(this.unavailableReason || 'No session.');
+    const result = await requestTranslation(this.authToken, text, targetLang);
+    if (!result?.ok) throw new Error(result?.reason || 'Translation failed.');
+    return result.text ?? text;
+  }
+}
+
+export type AIProducerProviderId = 'none' | 'mock' | 'openrouter';
+
+export interface AIProducerProviderConfig {
+  /** Session token for the server's /api/ai/* routes. */
+  authToken?: string;
+}
+
+export const createAIProducerProvider = (
+  id: AIProducerProviderId,
+  config: AIProducerProviderConfig = {},
+): AIProducerProvider => {
+  switch (id) {
+    case 'mock':
+      return new MockAIProducerProvider();
+    case 'openrouter':
+      return new OpenRouterAIProducerProvider(config);
+    case 'none':
+    default:
+      return new NoAIProducerProvider();
+  }
+};

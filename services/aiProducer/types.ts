@@ -159,7 +159,7 @@ export interface CapabilitySettings {
 
 export interface AIProducerSettings {
   /** Which model provider backs model-sourced suggestions. */
-  providerId: 'none' | 'mock';
+  providerId: 'none' | 'mock' | 'openrouter';
   capabilities: Record<AICapabilityId, CapabilitySettings>;
   /** Suppress repeat suggestions for the same action+target inside this window. */
   cooldownMs: number;

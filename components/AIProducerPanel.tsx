@@ -49,7 +49,7 @@ export interface AIProducerPanelProps {
   onApproveQueued: (approvalId: string) => void;
   onRejectQueued: (approvalId: string) => void;
   onUpdateCapability: (capability: AICapabilityId, patch: Partial<CapabilitySettings>) => void;
-  onSetProviderId: (providerId: 'none' | 'mock') => void;
+  onSetProviderId: (providerId: 'none' | 'mock' | 'openrouter') => void;
 }
 
 const severityStyle: Record<string, string> = {
@@ -99,7 +99,7 @@ const AIProducerPanel: React.FC<AIProducerPanelProps> = ({
           <div className="min-w-0">
             <div className="text-xs font-bold text-white">AI Producer</div>
             <div className="text-[10px] text-gray-400 truncate">
-              Production assistant — suggestions only, on-air actions need approval.
+              Production assistant — all capabilities on; on-air actions need approval.
             </div>
           </div>
         </div>
@@ -117,14 +117,15 @@ const AIProducerPanel: React.FC<AIProducerPanelProps> = ({
 
       {!provider.available && (
         <div className="rounded-lg border border-gray-700 bg-gray-800/40 px-3 py-2 text-[11px] text-gray-300">
-          No AI provider is configured, so model suggestions and translation are
-          disabled. Heuristic detectors (audio, quality, chat, rundown) still work.
+          The studio brain needs an active session. Model suggestions and translation
+          are paused until you are signed in. Heuristic detectors (audio, quality,
+          chat, rundown) keep working either way.
           <button
             type="button"
             onClick={() => onSetProviderId('mock')}
             className="ml-2 underline text-violet-300 hover:text-violet-200"
           >
-            Use mock provider
+            Use offline mock
           </button>
         </div>
       )}

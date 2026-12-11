@@ -76,12 +76,12 @@ describe('AIProducerPanel', () => {
     expect(p.onReject).toHaveBeenCalledWith('sugg_1');
   });
 
-  it('explains the disabled model provider and offers the mock provider', () => {
+  it('explains a paused brain and offers the offline mock', () => {
     const p = props();
     render(<AIProducerPanel {...p} />);
     expect(screen.getByText('No model provider')).toBeInTheDocument();
-    expect(screen.getByText(/No AI provider is configured/)).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Use mock provider'));
+    expect(screen.getByText(/The studio brain needs an active session/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Use offline mock'));
     expect(p.onSetProviderId).toHaveBeenCalledWith('mock');
   });
 

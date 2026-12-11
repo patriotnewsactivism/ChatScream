@@ -43,6 +43,8 @@ export interface UseAIProducerOptions {
   initialSettings?: AIProducerSettings;
   /** Do not persist settings changes (tests). Defaults to false. */
   persistSettings?: boolean;
+  /** Session token for the server's /api/ai/* routes (the studio brain). */
+  authToken?: string;
 }
 
 export interface UseAIProducerResult {
@@ -61,7 +63,9 @@ export interface UseAIProducerResult {
     capability: AICapabilityId,
     patch: Partial<CapabilitySettings>,
   ) => void;
-  setProviderId: (providerId: 'none' | 'mock') => void;
+  setProviderId: (providerId: 'none' | 'mock' | 'openrouter') => void;
+  /** Turn every AI capability on with full permissions and auto-act. */
+  enableAllCapabilities: () => void;
   /** Ask the model provider for suggestions for one capability (no-op without a provider). */
   requestModelSuggestions: (
     capability: AICapabilityId,
@@ -85,6 +89,7 @@ export const useAIProducer = (options: UseAIProducerOptions): UseAIProducerResul
       settings: options.initialSettings ?? loadAIProducerSettings(),
       executors,
       persistSettings: options.persistSettings ?? true,
+      authToken: options.authToken,
     });
   }
   const engine = engineRef.current;
@@ -120,6 +125,13 @@ export const useAIProducer = (options: UseAIProducerOptions): UseAIProducerResul
   useEffect(() => {
     engine.setExecutors(executors ?? {});
   }, [engine, executors]);
+
+  // The studio mounts before a session exists; rebuild the brain provider
+  // as soon as a token arrives so the AI staff leaves its paused state.
+  useEffect(() => {
+    engine.setAuthToken(options.authToken ?? '');
+    refresh();
+  }, [engine, options.authToken, refresh]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -173,12 +185,17 @@ export const useAIProducer = (options: UseAIProducerOptions): UseAIProducerResul
   );
 
   const setProviderId = useCallback(
-    (providerId: 'none' | 'mock') => {
+    (providerId: 'none' | 'mock' | 'openrouter') => {
       engine.updateSettings({ providerId });
       refresh();
     },
     [engine, refresh],
   );
+
+  const enableAllCapabilities = useCallback(() => {
+    engine.enableAllCapabilities();
+    refresh();
+  }, [engine, refresh]);
 
   const requestModelSuggestions = useCallback(
     async (
@@ -211,6 +228,7 @@ export const useAIProducer = (options: UseAIProducerOptions): UseAIProducerResul
     rejectQueued,
     updateCapability,
     setProviderId,
+    enableAllCapabilities,
     requestModelSuggestions,
     translate,
     evaluateNow,

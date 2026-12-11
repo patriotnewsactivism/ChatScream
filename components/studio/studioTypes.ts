@@ -240,6 +240,10 @@ export interface StudioShellProps {
   // virtual anchors (item 23)
   avatarPersonas: readonly AvatarPersona[];
   activeAvatars: ActiveAvatar[];
+  /** Provider state the anchor picker reports: Anam when configured. */
+  avatarProviderStatus: 'configured' | 'not-configured' | 'mock';
+  /** Name of the provider behind `configured` (e.g. `Anam`). */
+  avatarProviderName?: string;
   avatarLayout: VirtualStudioLayoutId;
   setAvatarLayout: (layout: VirtualStudioLayoutId) => void;
   avatarScriptText: string;

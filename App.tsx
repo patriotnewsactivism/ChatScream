@@ -36,7 +36,12 @@ import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useJournalismWorkspace } from './hooks/useJournalismWorkspace';
 import { useAIProducer } from './hooks/useAIProducer';
-import { MockAvatarProvider, type AvatarSession } from './services/avatarProviders';
+import {
+  MockAvatarProvider,
+  createAvatarProvider,
+  type AvatarProvider,
+  type AvatarSession,
+} from './services/avatarProviders';
 import {
   STUDIO_PERSONAS,
   defaultAvatarAudio,
@@ -401,17 +406,38 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-  // virtual anchors (item 23): avatar sources in the studio. No avatar
-  // provider is configured in this build (Anam needs a server-side
-  // session endpoint), so avatars run on the mock feed and the panel
-  // says so plainly — an unconfigured provider is a notice, not an error.
+  // virtual anchors (item 23): avatar sources in the studio.
+  //
+  // Anam is the avatar provider of record: the API key lives on this app's
+  // server, the studio asks /api/avatar/anam/session for a short-lived
+  // session token and never sees a credential. With no session token the
+  // provider reports not-configured and avatars fall back to the mock feed
+  // — an unconfigured provider is a notice, not an error.
   const [activeAvatars, setActiveAvatars] = useState<ActiveAvatar[]>([]);
   const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('duo');
   const [avatarScriptText, setAvatarScriptText] = useState('');
   const [avatarInterviewMode, setAvatarInterviewMode] = useState(false);
   const [avatarStreams, setAvatarStreams] = useState<AvatarVideoInput[]>([]);
-  const avatarProviderRef = useRef(new MockAvatarProvider());
+  const avatarProviderRef = useRef<AvatarProvider>(new MockAvatarProvider());
   const avatarSessionsRef = useRef(new Map<string, AvatarSession>());
+  const [avatarProviderName, setAvatarProviderName] = useState('Mock Avatar (no provider)');
+  const [avatarProviderStatus, setAvatarProviderStatus] = useState<
+    'configured' | 'not-configured' | 'mock'
+  >('mock');
+
+  // Swap in the Anam provider as soon as there is a session to mint with.
+  useEffect(() => {
+    const provider = createAvatarProvider('anam', { authToken: sessionToken ?? undefined });
+    if (provider.isConfigured()) {
+      avatarProviderRef.current = provider;
+      setAvatarProviderName(provider.displayName);
+      setAvatarProviderStatus('configured');
+    } else {
+      avatarProviderRef.current = new MockAvatarProvider();
+      setAvatarProviderName('Mock Avatar (no provider)');
+      setAvatarProviderStatus('mock');
+    }
+  }, [sessionToken]);
 
   // guest cameras
   const [guestRoomId] = useState(() => generateRoomId());
@@ -725,6 +751,7 @@ const App: FC = () => {
   // always wait in the manual approval queue. No model provider is
   // configured, so model features report disabled rather than erroring.
   const aiProducer = useAIProducer({
+    authToken: sessionToken ?? undefined,
     inputs: {
       isLive: appState.isStreaming,
       scenes: sceneLibrary.scenes,
@@ -2123,6 +2150,8 @@ const App: FC = () => {
     navigate,
     aiProducer,
     avatarPersonas: STUDIO_PERSONAS,
+    avatarProviderStatus,
+    avatarProviderName,
     activeAvatars: activeAvatars.map((a) => ({
       ...a,
       level: avatarLevels[`avatar:${a.persona.id}`],
