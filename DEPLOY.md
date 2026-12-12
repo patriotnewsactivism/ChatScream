@@ -1,130 +1,15 @@
 # ChatScream production deployment
 
-ChatScream uses a split production architecture:
+Hermes serves the React app, Express API, and WebSockets behind Caddy. The
+studio opens at `https://www.chatscream.live` and the API and WebSocket
+origin is `https://api.chatscream.live`.
 
-- **Vercel:** Vite/React frontend at `https://www.chatscream.live`
-- **Google Cloud Run:** Express API, WebSockets, FFmpeg, OAuth token exchange at `https://api.chatscream.live`
-- **Google Secret Manager:** backend OAuth/client secrets
-- **Postgres/Neon:** durable users, sessions, reset tokens, and viral-content schema
-- **Redis:** optional session cache; Postgres remains the fallback
-- **GitHub Actions + Google Workload Identity Federation:** keyless production administration
+Run the full API through `server/entrypoint.js`. It applies database
+migrations on startup. For OAuth callback registration and studio smoke
+checks, see [OAuth Setup Guide](ADMIN_OAUTH_SETUP_GUIDE.md).
 
-The frontend must never point API or WebSocket traffic at the Vercel origin. Production uses
-`VITE_API_BASE_URL=https://api.chatscream.live`.
-
-## Google Cloud production identity
-
-No downloadable Google service-account key is required. GitHub exchanges its short-lived OIDC token
-for the limited service account below:
-
-```text
-Workload Identity Provider:
-projects/584450564662/locations/global/workloadIdentityPools/chatscream-github/providers/chatscream-main
-
-Service account:
-chatscream-cloud-ops@chat-scream.iam.gserviceaccount.com
-
-Control/OAuth project:
-chat-scream (584450564662)
-
-Production Cloud Run project:
-chatscream (288776423417)
-
-Service / region:
-chatscream-backend / us-central1
-```
-
-Do not recreate `GCP_SA_KEY`. The old static-key deployment path has been retired.
-
-## Phone/manual deployment
-
-Use **Deploy backend to Cloud Run** in GitHub Actions, type `deploy`, and run the workflow. It:
-
-1. authenticates to Google with short-lived OIDC;
-2. builds the Dockerfile `backend` target;
-3. pushes the image to Artifact Registry;
-4. deploys `chatscream-backend`;
-5. verifies `/api/health`, `/api/ready`, and the YouTube destination callback.
-
-## Chat-driven cloud operations
-
-`ops/control-plane/request.json` is the command queue for the allowlisted **Cloud Ops Controller**.
-A request committed to `main` authenticates to Google using OIDC, performs the approved action, and
-writes a sanitized result to `ops/control-plane/result.json`. Secret values and raw Cloud Run logs
-are never written to the public repository.
-
-Supported actions:
-
-- `status`
-- `health_check`
-- `oauth_verify`
-- `secret_audit`
-- `cost_guard`
-- `restart_backend`
-- `set_traffic_latest`
-- `deploy_backend`
-
-The production controller runs only from `main`; pull-request workflows must not receive
-`id-token: write`.
-
-## Database migrations
-
-The backend runs versioned, advisory-locked migrations during startup before accepting traffic. A
-failed migration prevents the Cloud Run revision from becoming ready.
-
-For manual validation:
-
-```bash
-npm run db:migrate
-npm run db:verify
-```
-
-Both commands require `POSTGRES_URL` (or `DATABASE_URL`). Set `POSTGRES_SSL=true` where required.
-`npm run migrate:users` is only for importing the legacy `server/data/runtime.json` source.
-
-## OAuth configuration
-
-Google account sign-in and YouTube destination OAuth use separate credential pairs.
-
-Cloud Run contains the public IDs as normal environment variables:
-
-```text
-GOOGLE_CLIENT_ID
-YOUTUBE_CLIENT_ID
-```
-
-Their matching secrets are Secret Manager references:
-
-```text
-GOOGLE_CLIENT_SECRET  -> chatscream-google-client-secret
-YOUTUBE_CLIENT_SECRET -> chatscream-youtube-client-secret
-```
-
-Client secrets must never be placed in Vercel `VITE_*` variables or committed to GitHub.
-
-The YouTube destination callback is:
-
-```text
-https://api.chatscream.live/api/auth/oauth/google/callback
-```
-
-The frontend callback page is:
-
-```text
-https://www.chatscream.live/oauth/callback
-```
-
-## Production verification
-
-After a deployment verify:
-
-- `GET https://api.chatscream.live/api/health`
-- `GET https://api.chatscream.live/api/ready`
-- `GET https://api.chatscream.live/api/public/capabilities`
-- Google sign-in uses the dedicated Google credential pair.
-- YouTube connection uses the dedicated YouTube credential pair.
-- Facebook quick-connect is enabled only when its backend credentials and permissions are valid.
-- A short private stream reaches each provider before a public event.
+Before moving traffic to a new app container, check `/api/health`,
+`/api/ready`, and `/api/public/capabilities` on the deployed service.
 
 ## Where production env actually lives (verified 2026-12-11)
 
@@ -357,42 +242,36 @@ non-sensitive actions auto-execute only when the capability holds the
 `act` permission and has auto-execute on. Co-host feeds are proposed
 only when authorised; the avatar feed itself is item 23's work, which
 registers into `services/aiProducer/coHost.ts`.
-## Virtual anchors / AI avatars (Assembly Bible Phase 6, item 23)
+## Virtual anchors
 
-> Hermes-only, as above: no Cloud Run / AWS / GCP path is added or used
-> for avatars. Anam and LiveKit are external media services reached
-> from the Hermes API server-side (session/token minting), never from a
-> public-cloud worker, and no provider credentials ever enter the client
-> bundle.
+Hermes mints a short-lived session token with the Anam API key in its
+backend environment. The browser attaches the Anam WebRTC video and audio.
+The studio places the video in the program canvas and routes the voice
+through the program audio mix. The AI Anchor reads operator-entered scripts.
 
-What shipped: a generic `avatar` source type in the registry
-(`avatar:<personaId>`, deterministic like `guest:<guestId>`), a provider
-adapter interface with a mock provider and an Anam stub, built-in
-personas Hank Vance and Marcus Cole, virtual-studio layouts (solo / duo /
-interview / grid), script feed into the teleprompter, per-avatar mixer
-channels (`avatar:<personaId>`), and `AvatarStudioPanel`. Avatar sources
-flow through the compositor like guest cameras and degrade to nothing
-(rather than a dead frame) when their feed is absent.
+Choose a scene, open **AI talent → AI Anchor**, and select an available
+persona. **Corner** keeps the scene visible and **Solo anchor** fills the
+frame. Enter a line and select **Read script aloud**. Use the **Audience
+Monitor** in the audio mixer to hear the program audio locally. The studio
+uses the same program feed for the preview, local recording and livestream.
+Select **Remove** to take the anchor out of the program and release the
+Anam session. **AI Co-Host** controls the chat assistant.
 
-Deviations / still owed (honest, not hidden):
+The live host already has `ANAM_API_KEY`. Optional overrides use
+`ANAM_PERSONA_MARCUS_COLE`, `ANAM_PERSONA_HANK_VANCE`,
+`ANAM_PERSONA_VICTORIA_HAYES`, and `ANAM_PERSONA_WTP_REPORTER`.
 
-- No live Anam feed: the Anam adapter mints a session token only once a
-  server-side endpoint exists (`ANAM_SESSION_ENDPOINT`, see
-  `.env.example`); no such route exists yet, so Anam reports
-  not-configured and the studio runs the mock feed. The Anam API key
-  stays server-side; there is no client-side key handling at all.
-- No LiveKit media attach: there is no `livekit-client` dependency and
-  no room-token endpoint. `validateLiveKitFeedDescriptor` fails closed
-  on a bad descriptor; a real LiveKit adapter is owed work.
-- No TURN provisioned (pre-existing, item 9): WebRTC avatar feeds share
-  the guest-camera STUN-only fallback until TURN is configured.
-- App.tsx wiring is owed to the integrator: `AvatarStudioPanel` is built
-  and tested, and `CanvasCompositor` (`avatarStreams` prop) plus
-  `useAudioPipeline` (`avatarStreams`, `setAvatarVolume/Muted/Solo`)
-  already accept avatar feeds — but no avatar state or panel mount
-  exists in App.tsx yet, so no avatar is on air from this change alone.
-- No real avatar has been on air: the mock feed is a canvas placeholder
-  in a browser and a connected-but-mediatess session in tests.
+## Stripe monthly prices
+
+The public monthly tiers are Free, Starter, Creator, Broadcaster,
+Professional, and Enterprise. The catalog proposes $0, $5.99, $9.99,
+$14.99, $19.99, and $59.99. Set the recurring price IDs on Hermes
+after approving the amounts and allowances. Creator and Professional use
+the existing `STRIPE_PRICE_CREATOR_999` and `STRIPE_PRICE_PROFESSIONAL`
+settings. The other public tiers use `STRIPE_PRICE_STARTER_599`,
+`STRIPE_PRICE_BROADCASTER`, and `STRIPE_PRICE_ENTERPRISE_STUDIO`. Keep
+the legacy `STRIPE_PRICE_BROADCAST` binding for existing subscribers.
+Add the public prices to the Stripe customer portal for plan changes.
 
 ## Journalism workspace (Assembly Bible Phase 6, item 24)
 

@@ -7,6 +7,18 @@ import {
   isAvatarNotConfigured,
 } from '../avatarProviders';
 
+const sdk = vi.hoisted(() => ({
+  stream: vi.fn(),
+  talk: vi.fn().mockResolvedValue(undefined),
+  stopStreaming: vi.fn().mockResolvedValue(undefined),
+  addListener: vi.fn(),
+}));
+
+vi.mock('@anam-ai/js-sdk', () => ({
+  createClient: () => sdk,
+  AnamEvent: { CONNECTION_CLOSED: 'CONNECTION_CLOSED' },
+}));
+
 describe('MockAvatarProvider', () => {
   it('is always configured and connects without a provider', async () => {
     const provider = new MockAvatarProvider();
@@ -57,7 +69,7 @@ describe('AnamAvatarProvider — unconfigured', () => {
     expect(provider.isConfigured()).toBe(false);
   });
 
-  it('speak is a safe no-op while media attach is owed', async () => {
+  it('rejects a script when the session has no media', async () => {
     const provider = new AnamAvatarProvider();
     const session = {
       provider: 'anam',
@@ -67,7 +79,7 @@ describe('AnamAvatarProvider — unconfigured', () => {
       status: 'degraded' as const,
       connectedAt: new Date().toISOString(),
     };
-    await expect(provider.speak(session, 'Hello.')).resolves.toBeUndefined();
+    await expect(provider.speak(session, 'Hello.')).rejects.toMatchObject({ code: 'disconnected' });
   });
 });
 
@@ -79,27 +91,39 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
       json: async () => body,
     } as unknown as Response);
 
-  it('mints a session token from the server and carries no media yet', async () => {
-    const fetchImpl = okFetch({ sessionToken: 'tok-1', roomUrl: 'wss://anam.example.test/room' });
-    const provider = new AnamAvatarProvider({
-      sessionEndpoint: '/api/avatar/anam/session',
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+  it('joins Anam, combines the live tracks, speaks and stops the session', async () => {
+    const video = { kind: 'video', stop: vi.fn() };
+    const audio = { kind: 'audio', stop: vi.fn() };
+    vi.stubGlobal('MediaStream', class {
+      constructor(readonly tracks: Array<{ kind: string }>) {}
+      getTracks() { return this.tracks; }
+      getVideoTracks() { return this.tracks.filter((track) => track.kind === 'video'); }
+      getAudioTracks() { return this.tracks.filter((track) => track.kind === 'audio'); }
     });
-    expect(provider.isConfigured()).toBe(true);
-    const session = await provider.connect('marcus-cole');
-    expect(session.sessionToken).toBe('tok-1');
-    expect(session.roomUrl).toBe('wss://anam.example.test/room');
-    // Media attach is owed work: a minted session honestly reports no video.
-    expect(session.stream).toBeNull();
-    expect(session.hasMedia).toBe(false);
-    expect(session.status).toBe('degraded');
-    expect(fetchImpl).toHaveBeenCalledWith(
-      '/api/avatar/anam/session',
-      expect.objectContaining({ method: 'POST' }),
-    );
-    // The client request never carries an API key.
-    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body ?? '{}'));
-    expect(body).not.toHaveProperty('apiKey');
+    sdk.stream.mockResolvedValue([{ getTracks: () => [video] }, { getTracks: () => [audio] }]);
+    const fetchImpl = okFetch({ sessionToken: 'test-token' });
+    try {
+      const provider = new AnamAvatarProvider({
+        sessionEndpoint: '/api/avatar/anam/session',
+        authToken: 'studio-session',
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      const session = await provider.connect('marcus-cole');
+      expect(session.stream?.getTracks()).toEqual([video, audio]);
+      expect(session.status).toBe('connected');
+      expect(fetchImpl).toHaveBeenCalledWith(
+        '/api/avatar/anam/session',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      await provider.speak(session, 'Welcome back.');
+      expect(sdk.talk).toHaveBeenCalledWith('Welcome back.');
+      provider.disconnect(session);
+      expect(video.stop).toHaveBeenCalledOnce();
+      expect(audio.stop).toHaveBeenCalledOnce();
+      expect(sdk.stopStreaming).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a server error becomes a typed connect-failed error', async () => {

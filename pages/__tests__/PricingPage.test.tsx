@@ -67,8 +67,8 @@ const TEST_PLANS = [
     flags: {},
   },
   {
-    id: 'broadcast',
-    name: 'Broadcast',
+    id: 'enterprise-studio',
+    name: 'Enterprise',
     description: 'Cloud broadcast for teams',
     price: 59.99,
     interval: 'month',
@@ -132,7 +132,7 @@ describe('PricingPage', () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
-        plans: TEST_PLANS.map((p) => ({ id: p.id, checkoutReady: true })),
+        plans: TEST_PLANS.map((p) => ({ id: p.id, stripePriceId: p.stripePriceId, checkoutReady: true })),
       }),
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -147,7 +147,7 @@ describe('PricingPage', () => {
   it('renders the four tiers with the proposed prices from the catalog', () => {
     mockUseAuth.mockReturnValue(authState(null));
     renderPage();
-    for (const name of ['Free', 'Creator', 'Professional', 'Broadcast']) {
+    for (const name of ['Free', 'Creator', 'Professional', 'Enterprise']) {
       expect(screen.getByRole('heading', { name })).toBeInTheDocument();
     }
     expect(screen.getByText('$9.99')).toBeInTheDocument();
@@ -206,13 +206,13 @@ describe('PricingPage', () => {
       json: async () => ({
         plans: TEST_PLANS.map((p) => ({
           id: p.id,
-          checkoutReady: p.id !== 'broadcast',
+          checkoutReady: p.id !== 'enterprise-studio',
         })),
       }),
     });
     renderPage();
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Upgrade to Broadcast' })).toBeDisabled(),
+      expect(screen.getByRole('button', { name: 'Upgrade to Enterprise' })).toBeDisabled(),
     );
     expect(screen.getByText('Not on sale yet — Stripe price not configured.')).toBeInTheDocument();
   });

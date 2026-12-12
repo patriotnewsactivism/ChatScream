@@ -178,17 +178,6 @@ export const requestAnchorSegment = (
 
 export interface AnamSessionPayload {
   sessionToken: string;
-  roomUrl?: string;
-  signalingUrl?: string | null;
-  sessionId: string;
-  studioPersonaId: string;
-  anamPersonaId: string;
-  engineHost?: string | null;
-  engineProtocol?: string | null;
-  signalingEndpoint?: string | null;
-  clientConfig?: Record<string, unknown> | null;
-  iceServers?: unknown;
-  createdAt: string;
 }
 
 export interface AnamStatusPayload {

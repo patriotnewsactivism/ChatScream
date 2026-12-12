@@ -29,7 +29,7 @@ const PricingPage: React.FC = () => {
   const { user, userProfile, sessionToken } = useAuth();
   const navigate = useNavigate();
   const [plans, setPlans] = useState<PricingPlan[]>(() => getPurchasablePlans());
-  const [checkoutReady, setCheckoutReady] = useState<Record<string, boolean>>({});
+  const [checkoutPrices, setCheckoutPrices] = useState<Record<string, string | null>>({});
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -46,10 +46,10 @@ const PricingPage: React.FC = () => {
     let cancelled = false;
     fetch(buildApiUrl('/api/billing/plans'))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('plans fetch failed'))))
-      .then((data: { plans?: Array<{ id: string; checkoutReady: boolean }> }) => {
+      .then((data: { plans?: Array<{ id: string; checkoutReady: boolean; stripePriceId?: string }> }) => {
         if (cancelled || !Array.isArray(data.plans)) return;
-        setCheckoutReady(
-          Object.fromEntries(data.plans.map((p) => [p.id, p.checkoutReady === true])),
+        setCheckoutPrices(
+          Object.fromEntries(data.plans.map((p) => [p.id, p.checkoutReady ? p.stripePriceId || null : null])),
         );
       })
       .catch(() => {
@@ -63,7 +63,7 @@ const PricingPage: React.FC = () => {
   }, []);
 
   const isReady = (plan: PricingPlan): boolean => {
-    if (plan.id in checkoutReady) return checkoutReady[plan.id];
+    if (plan.id in checkoutPrices) return Boolean(checkoutPrices[plan.id]);
     return isPlanCheckoutReady(plan);
   };
 
@@ -83,7 +83,7 @@ const PricingPage: React.FC = () => {
           return;
         }
         const url = await createCheckoutSession(
-          plan.stripePriceId,
+          checkoutPrices[plan.id] || plan.stripePriceId,
           userProfile.uid,
           userProfile.email,
           `${window.location.origin}/dashboard?checkout=success`,

@@ -18,16 +18,18 @@ import {
 } from '../../shared/planCatalog.js';
 
 describe('plan catalog tiers', () => {
-  it('sells exactly the four item 21 tiers at the proposed prices', () => {
+  it('lists Free and five paid tiers in ascending price order', () => {
     const purchasable = getPurchasablePlans();
     expect(purchasable.map((t) => t.id)).toEqual([
       'free',
+      'starter',
       'creator',
+      'broadcaster',
       'professional',
-      'broadcast',
+      'enterprise-studio',
     ]);
-    expect(purchasable.map((t) => t.price)).toEqual([0, 9.99, 19.99, 59.99]);
-    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 999, 1999, 5999]);
+    expect(purchasable.map((t) => t.price)).toEqual([0, 5.99, 9.99, 14.99, 19.99, 59.99]);
+    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 599, 999, 1499, 1999, 5999]);
   });
 
   it('never promises unlimited cloud resources on any tier', () => {
@@ -42,6 +44,7 @@ describe('plan catalog tiers', () => {
   it('keeps the legacy tiers grandfathered, not purchasable, with exact entitlements', () => {
     const legacy = getLegacyPlans();
     expect(legacy.map((t) => t.id).sort()).toEqual([
+      'broadcast',
       'business',
       'enterprise',
       'expert',
@@ -54,7 +57,7 @@ describe('plan catalog tiers', () => {
     expect(getPlanLimits('business')).toMatchObject({ destinations: 10, cloudHours: 40, storageGB: 500 });
   });
 
-  it('encodes the spec feature ladder across the four tiers', () => {
+  it('preserves the existing Creator, Professional, and Broadcast entitlements', () => {
     expect(getPlan('free').limits).toMatchObject({
       destinations: 1,
       savedScenes: 3,
@@ -105,9 +108,9 @@ describe('checkLimit', () => {
     const denied = checkLimit('free', 'destinations', 1);
     expect(denied.allowed).toBe(false);
     expect(denied.limit).toBe(1);
-    expect(denied.upgradePlan).toBe('creator');
+    expect(denied.upgradePlan).toBe('starter');
     expect(denied.message).toMatch(/Free plan allows 1/);
-    expect(denied.message).toMatch(/Upgrade to Creator/);
+    expect(denied.message).toMatch(/Upgrade to Starter/);
   });
 
   it('treats -1 (unlimited saved scenes on paid tiers) as always allowed', () => {
@@ -118,7 +121,7 @@ describe('checkLimit', () => {
 
   it('gates remote cameras and team seats with the right upgrade', () => {
     expect(checkLimit('professional', 'remoteCameras', 2).allowed).toBe(false);
-    expect(checkLimit('professional', 'remoteCameras', 2).upgradePlan).toBe('broadcast');
+    expect(checkLimit('professional', 'remoteCameras', 2).upgradePlan).toBe('enterprise-studio');
     expect(checkLimit('broadcast', 'teamSeats', 5).allowed).toBe(false);
     expect(checkLimit('broadcast', 'teamSeats', 5).upgradePlan).toBeNull();
   });
@@ -177,7 +180,7 @@ describe('price id resolution', () => {
   });
 
   it('finds the next tier and the cheapest tier allowing a feature', () => {
-    expect(nextTierAbove('creator')?.id).toBe('professional');
+    expect(nextTierAbove('creator')?.id).toBe('broadcaster');
     expect(nextTierAbove('broadcast')).toBeNull();
     expect(cheapestTierAllowing('cloudHours', 0)?.id).toBe('professional');
     expect(cheapestTierAllowing('destinations', 8)).toBeNull();

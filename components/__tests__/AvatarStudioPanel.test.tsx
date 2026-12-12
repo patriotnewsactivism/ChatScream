@@ -48,12 +48,12 @@ describe('AvatarStudioPanel', () => {
 
   it('says plainly when it runs on the mock feed', () => {
     render(<AvatarStudioPanel {...baseProps()} />);
-    expect(screen.getByTestId('avatar-provider-status')).toHaveTextContent('mock avatar feed');
+    expect(screen.getByTestId('avatar-provider-status')).toHaveTextContent('Demo avatar feed');
   });
 
   it('says plainly when the provider is not configured', () => {
     render(<AvatarStudioPanel {...baseProps({ providerStatus: 'not-configured', providerName: 'Anam' })} />);
-    expect(screen.getByTestId('avatar-provider-status')).toHaveTextContent('Anam is not configured');
+    expect(screen.getByTestId('avatar-provider-status')).toHaveTextContent('Ask your studio admin to enable Anam anchors');
   });
 
   it('picking a persona reports it, and cueing switches the speaker', () => {
@@ -94,15 +94,15 @@ describe('AvatarStudioPanel', () => {
   it('the script box sends the drafted script to the cued avatar', () => {
     const props = baseProps({ scriptText: 'Welcome back.\nTonight: the record.' });
     render(<AvatarStudioPanel {...props} />);
-    fireEvent.click(screen.getByText('Send script to teleprompter'));
+    fireEvent.click(screen.getByText('Read script aloud'));
     expect(props.onSendScript).toHaveBeenCalledWith('marcus-cole', 'Welcome back.\nTonight: the record.');
   });
 
   it('the send button is disabled with no avatar or an empty script', () => {
     const { rerender } = render(<AvatarStudioPanel {...baseProps({ activeAvatars: [] })} />);
-    expect(screen.getByText('Send script to teleprompter')).toBeDisabled();
+    expect(screen.getByText('Read script aloud')).toBeDisabled();
     rerender(<AvatarStudioPanel {...baseProps({ scriptText: '   ' })} />);
-    expect(screen.getByText('Send script to teleprompter')).toBeDisabled();
+    expect(screen.getByText('Read script aloud')).toBeDisabled();
   });
 
   it('live-interview mode shows the guest slot and the cue-guest control', () => {

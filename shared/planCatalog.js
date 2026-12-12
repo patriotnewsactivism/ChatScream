@@ -548,7 +548,7 @@ export const resolvePriceId = (planId, env = {}) => {
   const value =
     String(env?.[tier.serverPriceIdEnv || ''] || '').trim() ||
     String(env?.[tier.stripePriceIdEnv || ''] || '').trim();
-  return value || null;
+  return value && value !== 'price_' && !isPlaceholderPriceId(value) ? value : null;
 };
 
 /**

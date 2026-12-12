@@ -63,8 +63,8 @@ export const buildPriceToPlanMap = (env = process.env) => {
   const map = { ...LIVE_PRICE_TO_PLAN };
   for (const tier of getPurchasablePlans()) {
     if (!tier.serverPriceIdEnv) continue;
-    const priceId = String(env?.[tier.serverPriceIdEnv] || '').trim();
-    if (priceId && !isPlaceholderPriceId(priceId)) map[priceId] = tier.id;
+    const priceId = resolvePriceId(tier.id, env);
+    if (priceId) map[priceId] = tier.id;
   }
   return Object.freeze(map);
 };
