@@ -862,6 +862,7 @@ app.get(
 app.post(
   '/api/avatar/anam/session',
   requireAuth,
+  rateLimiter(8),
   asyncHandler(async (req, res) => {
     const personaId = String(req.body?.personaId || '').trim();
     if (!personaId) {
@@ -869,13 +870,8 @@ app.post(
       return;
     }
     try {
-      const session = await mintAnamSession({
-        personaId,
-        avatarId: req.body?.avatarId ? String(req.body.avatarId) : undefined,
-        voiceId: req.body?.voiceId ? String(req.body.voiceId) : undefined,
-        languageCode: req.body?.languageCode ? String(req.body.languageCode) : undefined,
-      });
-      res.json(session);
+      const session = await mintAnamSession({ personaId });
+      res.set('Cache-Control', 'no-store').json(session);
     } catch (err) {
       if (err instanceof AnamError) {
         res.status(err.status).json({ message: err.message, code: err.code });
@@ -3105,49 +3101,6 @@ app.get('/api/public/oauth-debug', (req, res) => {
     facebookDestinationRedirectUri: getFrontendOAuthCallbackUrl(req),
   });
 });
-
-const getAnamPersonas = () => {
-  if (!process.env.ANAM_API_KEY?.trim()) return {};
-  return Object.fromEntries(
-    [
-      ['marcus-cole', process.env.ANAM_MARCUS_COLE_PERSONA_ID],
-      ['hank-vance', process.env.ANAM_HANK_VANCE_PERSONA_ID],
-    ].filter(([, id]) => id?.trim()),
-  );
-};
-
-app.get('/api/avatar/anam/config', requireAuth, (_req, res) => {
-  res.set('Cache-Control', 'no-store').json({ personas: Object.keys(getAnamPersonas()) });
-});
-
-app.post(
-  '/api/avatar/anam/session',
-  requireAuth,
-  rateLimiter(8),
-  asyncHandler(async (req, res) => {
-    const personas = getAnamPersonas();
-    const requested = String(req.body?.personaId || '');
-    if (!Object.hasOwn(personas, requested)) {
-      throw createHttpError(404, 'This AI anchor is unavailable. Ask your studio admin to configure it.');
-    }
-    const response = await fetch('https://api.anam.ai/v1/auth/session-token', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.ANAM_API_KEY.trim()}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ personaId: personas[requested].trim() }),
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => {
-      throw createHttpError(502, 'Anam did not respond. Try connecting again.');
-    });
-    const payload = await parseJsonResponse(response);
-    if (!response.ok || typeof payload?.sessionToken !== 'string' || !payload.sessionToken) {
-      throw createHttpError(502, 'Anam could not create the anchor session. Check the provider settings.');
-    }
-    res.set('Cache-Control', 'no-store').json({ sessionToken: payload.sessionToken });
-  }),
-);
 
 app.get('/api/capabilities', requireAuth, (_req, res) => {
   res.json(getBackendCapabilities());

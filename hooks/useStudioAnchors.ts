@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveAvatar } from '../components/AvatarStudioPanel';
 import type { AvatarVideoInput } from '../components/CanvasCompositor';
-import { apiRequest } from '../services/apiClient';
+import { requestAnamStatus } from '../services/aiClient';
 import { AnamAvatarProvider, type AvatarSession } from '../services/avatarProviders';
 import { STUDIO_PERSONAS, defaultAvatarAudio, sendAvatarScript } from '../services/avatarSources';
 import type { AvatarPersona } from '../types';
@@ -12,16 +12,25 @@ export function useStudioAnchors(token: string | null) {
   const [error, setError] = useState('');
   const [active, setActive] = useState<ActiveAvatar[]>([]);
   const [feeds, setFeeds] = useState<AvatarVideoInput[]>([]);
-  const provider = useMemo(() => new AnamAvatarProvider({ sessionEndpoint: '/api/avatar/anam/session' }), []);
+  const provider = useMemo(() => new AnamAvatarProvider({ authToken: token ?? undefined }), [token]);
   const sessions = useRef(new Map<string, AvatarSession>());
   const pending = useRef(new Map<string, symbol>());
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(Boolean(token));
+    setPersonas([]);
+    setActive([]);
+    setFeeds([]);
+    setError('');
     if (token) {
-      apiRequest<{ personas: string[] }>('/api/avatar/anam/config', { token })
+      requestAnamStatus(token)
         .then((data) => {
-          if (!cancelled) setPersonas(STUDIO_PERSONAS.filter((p) => data.personas.includes(p.id)));
+          if (!cancelled && data.configured) {
+            setPersonas(STUDIO_PERSONAS.filter((p) => data.personas.some(
+              (persona) => persona.studioPersonaId === p.id && persona.anamPersonaId,
+            )));
+          }
         })
         .catch(() => {
           if (!cancelled) setError('Could not load AI anchors. Reopen the studio to try again.');
