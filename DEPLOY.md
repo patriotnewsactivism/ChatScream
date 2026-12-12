@@ -126,6 +126,39 @@ After a deployment verify:
 - Facebook quick-connect is enabled only when its backend credentials and permissions are valid.
 - A short private stream reaches each provider before a public event.
 
+## Where production env actually lives (verified 2026-12-11)
+
+The live app is the `chatscream-app` container on Hermes (`vmi3632978`,
+144.126.142.194), reached through Caddy. `www` and `api.chatscream.live`
+both resolve there, so there is no Cloud Run hop in the serving path.
+
+- Env file: `/opt/chatscream/infrastructure/hermes/.env`
+  (mode 600, `hermes:hermes`). The container has **no mounts**, so its
+  environment is baked in at creation from that file.
+- Container: `chatscream-app`, image tagged with the deployed git SHA,
+  network `apex-contabo_apexnet`, no published ports (Caddy proxies in).
+- `docker restart` does **not** reload the env file. Only a recreate
+  does (`docker run --env-file ...` or `docker compose up -d
+  --force-recreate`). Editing the file without recreating changes
+  nothing the running process can see.
+
+Two traps worth knowing:
+
+- `/home/hermes/studio.env` is **not** this app's env file. It belongs to
+  the older `studio` container and holds a different, shorter
+  `OPENROUTER_API_KEY` (23 chars, not a key). Do not copy from it.
+- `docker exec` into `chatscream-app` has no `curl`. Test provider calls
+  from the host, or from a throwaway `docker run --rm --env-file ...`
+  using the same image.
+
+Verify a change without disturbing the live container:
+
+```bash
+docker run --rm --env-file /opt/chatscream/infrastructure/hermes/.env \
+  chatscream-app:<sha> sh -lc 'for k in OPENROUTER_API_KEY ANAM_API_KEY; do \
+  v=$(printenv $k); echo "$k ${#v}"; done'
+```
+
 ## Hermes broadcast worker (Assembly Bible Phase 4, item 15)
 
 > Deviation from the split architecture above, recorded here deliberately:
