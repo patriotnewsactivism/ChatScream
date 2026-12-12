@@ -57,6 +57,9 @@ interface AudioPipelineProps {
    * recording) but still reach the director's headphone monitor.
    */
   offStageGuestIds?: string[];
+  /** Connected anchors that are not on the program scene. They stay out
+   * of the broadcast but are still metered and audible locally. */
+  offStageAvatarIds?: string[];
   micVolume: number;
   musicVolume: number;
   videoVolume: number;
@@ -103,6 +106,17 @@ const sameGuestLevels = (a: Record<string, number>, b: Record<string, number>) =
   return keysA.every((k) => a[k] === b[k]);
 };
 
+export const LOCAL_LISTEN_KEY = 'chatscream:local-listen';
+
+const readLocalListenPreference = (): boolean => {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(LOCAL_LISTEN_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+};
+
 export const useAudioPipeline = (props: AudioPipelineProps) => {
   const {
     micStream,
@@ -113,6 +127,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     guestStreams,
     avatarStreams,
     offStageGuestIds,
+    offStageAvatarIds,
     micVolume,
     musicVolume,
     videoVolume,
@@ -146,15 +161,21 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
   const [channels, setChannels] = useState<MixerChannelState[]>([]);
   const [combinedStreamState, setCombinedStreamState] = useState<MediaStream | null>(null);
   const [audienceMonitorEnabled, setAudienceMonitorEnabled] = useState(false);
+  const [localListenEnabled, setLocalListenEnabled] = useState(() => readLocalListenPreference());
   const [interceptedScreenStream, setInterceptedScreenStream] = useState<MediaStream | null>(null);
 
   const monitorEnabledRef = useRef(false);
+  const localListenRef = useRef(localListenEnabled);
+  localListenRef.current = localListenEnabled;
 
   const initAudio = useCallback(() => {
     const engine = getEngine();
     try {
       const stream = engine.initialize();
       setCombinedStreamState(stream);
+      // Local sound is on by default so the studio is never silent on a
+      // phone; the stored preference survives a reload.
+      engine.setLocalListenEnabled(localListenRef.current);
       // initAudio is always called from a user gesture or on mount; a
       // context created before any gesture starts suspended and feeds
       // silence until it is resumed, so always attempt a resume here.
@@ -211,6 +232,9 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     return null;
   }, [screenStream, interceptedScreenStream]);
 
+  const offStageAvatarKey = (offStageAvatarIds ?? []).slice().sort().join('|');
+  const avatarIdKey = (avatarStreams ?? []).map((a) => a.id).sort().join('|');
+
   // Attach every active source; detach whatever disappeared. The engine
   // dedupes by stream/element identity, so re-renders are cheap no-ops.
   useEffect(() => {
@@ -265,16 +289,31 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     // metered, faded and muted independently. An avatar that disconnects
     // is detached; its scene source then draws nothing that frame.
     const wantedAvatarIds = new Set<string>();
+    const offStageAvatars = new Set(offStageAvatarKey ? offStageAvatarKey.split('|') : []);
     for (const a of avatarStreams ?? []) {
       const id = `avatar:${a.id}`;
       wantedAvatarIds.add(id);
-      engine.attachStream(id, a.stream, 'avatar', { name: a.displayName ?? 'Avatar' });
+      engine.attachStream(id, a.stream, 'avatar', {
+        name: a.displayName ?? 'Avatar',
+        // An anchor who is connected but not in the program scene stays
+        // out of the broadcast while still being metered and audible.
+        onProgram: !offStageAvatars.has(a.id),
+      });
     }
     for (const ch of engine.listChannels()) {
       if (ch.kind === 'avatar' && !wantedAvatarIds.has(ch.id)) engine.detach(ch.id);
     }
 
-    setChannels(engine.listChannels());
+    // Only publish when the channel set actually changed. The caller may
+    // pass fresh arrays each render; without this guard the state update
+    // would re-run this effect forever.
+    setChannels((prev) => {
+      const next = engine.listChannels();
+      const same =
+        prev.length === next.length &&
+        prev.every((c, i) => c.id === next[i].id && c.kind === next[i].kind);
+      return same ? prev : next;
+    });
   }, [
     resolveMicStream,
     resolveScreenStream,
@@ -283,6 +322,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     sceneVideoElements,
     guestStreams,
     avatarStreams,
+    offStageAvatarKey,
     combinedStreamState,
   ]);
 
@@ -307,6 +347,24 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     }
     if (changed) setChannels(engine.listChannels());
   }, [offStageKey, guestIdKey, combinedStreamState]);
+
+  // Same rule for virtual anchors: keyed on id strings so it cannot loop.
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine?.initialized) return;
+    const offStage = new Set(offStageAvatarKey ? offStageAvatarKey.split('|') : []);
+    let changed = false;
+    for (const avatarId of avatarIdKey ? avatarIdKey.split('|') : []) {
+      const id = `avatar:${avatarId}`;
+      const want = !offStage.has(avatarId);
+      const ch = engine.getChannel(id);
+      if (!ch || ch.onProgram !== want) {
+        engine.setOnProgram(id, want);
+        if (ch) changed = true;
+      }
+    }
+    if (changed) setChannels(engine.listChannels());
+  }, [offStageAvatarKey, avatarIdKey, combinedStreamState]);
 
   // ── per-channel controls (volumes / mute / solo / ducking) ─────────────
 
@@ -460,6 +518,27 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     window.dispatchEvent(new CustomEvent('chatscream-audience-monitor', { detail: next }));
   }, [initAudio]);
 
+  /**
+   * Local studio sound (speakers). On by default: anchors, guests, music
+   * and video are audible without touching the headphone monitor. The mic
+   * is excluded so a phone speaker cannot feed back.
+   */
+  const toggleLocalListen = useCallback(() => {
+    initAudio();
+    const engine = engineRef.current;
+    if (!engine?.initialized) return;
+    void engine.resume();
+    const next = !localListenRef.current;
+    localListenRef.current = next;
+    setLocalListenEnabled(next);
+    engine.setLocalListenEnabled(next);
+    try {
+      window.localStorage.setItem(LOCAL_LISTEN_KEY, next ? 'on' : 'off');
+    } catch {
+      // Private-mode storage failures must not break audio.
+    }
+  }, [initAudio]);
+
   useEffect(() => {
     window.__chatscreamToggleAudienceMonitor = toggleAudienceMonitor;
     window.__chatscreamAudienceMonitorEnabled = audienceMonitorEnabled;
@@ -527,6 +606,8 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
     channels,
     audienceMonitorEnabled,
     toggleAudienceMonitor,
+    localListenEnabled,
+    toggleLocalListen,
     setGuestVolume,
     setGuestMuted,
     setGuestSolo,

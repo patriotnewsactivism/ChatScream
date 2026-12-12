@@ -208,6 +208,46 @@ describe('useAudioPipeline', () => {
     expect(result.current.channels.some((c) => c.id === 'guest:g1')).toBe(false);
   });
 
+  it('keeps a connected anchor out of the broadcast but still meters it', () => {
+    const avatarStream = makeStream();
+    const feeds = [{ id: 'p1', stream: avatarStream, displayName: 'Marcus' }];
+    const { result, rerender } = renderHook(
+      ({ offStage }: { offStage: string[] }) =>
+        useAudioPipeline({
+          ...baseProps,
+          avatarStreams: feeds,
+          offStageAvatarIds: offStage,
+        }),
+      { initialProps: { offStage: ['p1'] } },
+    );
+    const channel = result.current.channels.find((c) => c.id === 'avatar:p1');
+    expect(channel).toBeDefined();
+    expect(channel?.onProgram).toBe(false);
+
+    setAllAnalysersLoud(ctx());
+    advanceMeters();
+    expect(result.current.avatarLevels['avatar:p1']).toBeGreaterThan(0.9);
+
+    rerender({ offStage: [] });
+    expect(result.current.channels.find((c) => c.id === 'avatar:p1')?.onProgram).toBe(true);
+  });
+
+  it('exposes a local sound toggle that is on by default', () => {
+    const { result } = renderHook(() => useAudioPipeline(baseProps));
+    expect(result.current.localListenEnabled).toBe(true);
+
+    act(() => {
+      result.current.toggleLocalListen();
+    });
+    expect(result.current.localListenEnabled).toBe(false);
+    expect(localStorage.getItem('chatscream:local-listen')).toBe('off');
+
+    act(() => {
+      result.current.toggleLocalListen();
+    });
+    expect(result.current.localListenEnabled).toBe(true);
+  });
+
   it('applies volume and mute props to the graph', () => {
     const { rerender } = renderHook(
       ({ musicVolume, isMicMuted }: { musicVolume: number; isMicMuted: boolean }) =>

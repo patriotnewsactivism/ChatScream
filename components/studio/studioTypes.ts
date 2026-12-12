@@ -170,9 +170,13 @@ export interface StudioShellProps {
   setDuckingEnabled: Dispatch<SetStateAction<boolean>>;
   levels: AudioLevels;
   guestLevels: Record<string, number>;
+  avatarLevels: Record<string, number>;
   sceneVideoLevel: number;
   audienceMonitorEnabled: boolean;
   toggleAudienceMonitor: () => void;
+  /** Local studio sound (speakers). On by default; mic excluded. */
+  localListenEnabled: boolean;
+  toggleLocalListen: () => void;
   setGuestChannelVolume: (id: string, volume: number) => void;
   setGuestChannelMuted: (id: string, muted: boolean) => void;
   attachSoundboardStream: (

@@ -351,3 +351,97 @@ describe('AudioMixerEngine', () => {
     expect(ctx.close).toHaveBeenCalled();
   });
 });
+
+describe('AudioMixerEngine — local studio sound', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** The gain node feeding the speakers that is NOT the headphone monitor. */
+  const listenBus = (ctx: FakeAudioContext): FakeGainNode => {
+    const gains = nodesOf(ctx, 'gain') as FakeGainNode[];
+    const [compressor] = compressorsOf(ctx);
+    const limiter = compressor.outputs[0] as unknown as FakeDynamicsCompressorNode;
+    // limiter ──► master analyser (program) and ──► monitor gain (speakers).
+    const fromLimiter = limiter.outputs.find(
+      (n) => n !== limiter.outputs[0],
+    ) as FakeGainNode | undefined;
+    const toDestination = gains.filter((g) =>
+      g.outputs.includes(ctx.destination as unknown as FakeAudioNode),
+    );
+    expect(toDestination.length).toBe(2);
+    const bus = toDestination.find((g) => g !== fromLimiter)!;
+    expect(bus).toBeDefined();
+    return bus;
+  };
+
+  /** The listen send for the Nth channel (0 = first attached channel). */
+  const listenSendOf = (ctx: FakeAudioContext, n: number): FakeGainNode => {
+    const analyser = channelAnalyser(ctx, n);
+    const fader = analyser.outputs[0] as FakeGainNode;
+    const mute = fader.outputs[0] as FakeGainNode;
+    const duck = mute.outputs[0] as FakeGainNode;
+    // duck feeds program, talkback and listen sends, in that order.
+    return duck.outputs[2] as FakeGainNode;
+  };
+
+  it('is on by default and plays non-mic channels to the speakers', () => {
+    const { ctx, engine } = engineWithCtx();
+    engine.initialize();
+    expect(engine.isLocalListenEnabled()).toBe(true);
+    engine.attachStream('avatar:a1', makeStream(), 'avatar');
+    engine.attachStream('mic', makeStream(), 'mic');
+
+    const bus = listenBus(ctx);
+    expect(bus.gain.value).toBe(1);
+    // The avatar is audible locally even though the headphone monitor is off.
+    expect(engine.isMonitorEnabled()).toBe(false);
+    expect(listenSendOf(ctx, 0).gain.value).toBe(1);
+    // The mic is never sent to the local bus: that is the feedback path.
+    expect(listenSendOf(ctx, 1).gain.value).toBe(0);
+  });
+
+  it('closes the local sends while the headphone monitor is on', () => {
+    const { ctx, engine } = engineWithCtx();
+    engine.initialize();
+    engine.attachStream('avatar:a1', makeStream(), 'avatar');
+    const send = listenSendOf(ctx, 0);
+    expect(send.gain.value).toBe(1);
+
+    engine.setMonitorEnabled(true);
+    expect(send.gain.value).toBe(0);
+
+    engine.setMonitorEnabled(false);
+    expect(send.gain.value).toBe(1);
+  });
+
+  it('turns local sound off and back on', () => {
+    const { ctx, engine } = engineWithCtx();
+    engine.initialize();
+    engine.attachStream('guest:g1', makeStream(), 'guest');
+    const send = listenSendOf(ctx, 0);
+
+    engine.setLocalListenEnabled(false);
+    expect(engine.isLocalListenEnabled()).toBe(false);
+    expect(send.gain.value).toBe(0);
+    expect(listenBus(ctx).gain.value).toBe(0);
+
+    engine.setLocalListenEnabled(true);
+    expect(send.gain.value).toBe(1);
+    expect(listenBus(ctx).gain.value).toBe(1);
+  });
+
+  it('a muted channel is silent on the local bus too', () => {
+    const { ctx, engine } = engineWithCtx();
+    engine.initialize();
+    engine.attachStream('avatar:a1', makeStream(), 'avatar');
+    const analyser = channelAnalyser(ctx, 0);
+    const fader = analyser.outputs[0] as FakeGainNode;
+    const mute = fader.outputs[0] as FakeGainNode;
+
+    engine.setMuted('avatar:a1', true);
+    expect(mute.gain.value).toBe(0);
+    engine.setMuted('avatar:a1', false);
+    expect(mute.gain.value).toBe(1);
+  });
+});

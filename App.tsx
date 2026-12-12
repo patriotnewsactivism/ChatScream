@@ -590,10 +590,16 @@ const App: FC = () => {
     () => buildAnchorProgram(activeScene, activeAvatars, avatarLayout, avatarInterviewMode ? guestConnections[0] : undefined),
     [activeScene, activeAvatars, avatarLayout, avatarInterviewMode, guestConnections],
   );
-  const onProgramAvatarStreams = useMemo(
-    () => avatarStreams.filter((feed) => programScene?.sources.some(
-      (source) => source.isVisible && source.deviceId === `avatar:${feed.id}`,
-    )),
+  // Anchors that are connected but not in the program scene. They must
+  // still be metered and audible in the studio, so they are attached as
+  // off-program channels (same rule as off-stage guests) instead of being
+  // dropped from the mixer entirely.
+  const offStageAvatarIds = useMemo(
+    () => avatarStreams
+      .filter((feed) => !programScene?.sources.some(
+        (source) => source.isVisible && source.deviceId === `avatar:${feed.id}`,
+      ))
+      .map((feed) => feed.id),
     [avatarStreams, programScene],
   );
 
@@ -615,6 +621,8 @@ const App: FC = () => {
     sceneVideoLevel = 0,
     audienceMonitorEnabled = false,
     toggleAudienceMonitor,
+    localListenEnabled = true,
+    toggleLocalListen = () => {},
     setGuestVolume: setGuestChannelVolume = () => {},
     setGuestMuted: setGuestChannelMuted = () => {},
     attachExternalStream: attachSoundboardStream = () => false,
@@ -630,7 +638,8 @@ const App: FC = () => {
       stream: g.stream,
       displayName: g.displayName,
     })),
-    avatarStreams: onProgramAvatarStreams,
+    avatarStreams,
+    offStageAvatarIds,
     // Off-stage guests stay out of the program mix but reach the monitor.
     offStageGuestIds: offStageGuestIds(
       guestConnections.map((g) => g.id),
@@ -2055,6 +2064,8 @@ const App: FC = () => {
     assets,
     attachSoundboardStream,
     audienceMonitorEnabled,
+    localListenEnabled,
+    toggleLocalListen,
     branding,
     broadcastHealth,
     cameraStream,
@@ -2112,6 +2123,7 @@ const App: FC = () => {
     guestInviteError,
     guestInviteQr,
     guestLevels,
+    avatarLevels,
     guestMuted,
     guestQuality,
     guestRemoteCamOff,
