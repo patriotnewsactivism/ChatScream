@@ -25,14 +25,8 @@ const AuthPage: React.FC = () => {
   const { user, signIn, signUp, signInGoogle, sendResetEmail, loading, error, clearError } =
     useAuth();
 
-  // Determine mode from URL path
-  const getInitialMode = (): AuthMode => {
-    if (location.pathname === '/signup') return 'signup';
-    if (location.pathname === '/reset-password') return 'reset';
-    return 'login';
-  };
-
-  const [mode, setMode] = useState<AuthMode>(getInitialMode());
+  const mode: AuthMode =
+    location.pathname === '/signup' ? 'signup' : location.pathname === '/reset-password' ? 'reset' : 'login';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -57,6 +51,8 @@ const AuthPage: React.FC = () => {
   useEffect(() => {
     clearError();
     setSuccess('');
+    setShowPassword(false);
+    setPassword('');
   }, [mode]);
 
   useEffect(() => {
@@ -149,10 +145,12 @@ const AuthPage: React.FC = () => {
   };
 
   const switchMode = (newMode: AuthMode) => {
-    setMode(newMode);
     const path =
       newMode === 'signup' ? '/signup' : newMode === 'reset' ? '/reset-password' : '/login';
-    navigate(path + (referralCode ? `?ref=${referralCode}` : ''));
+    const params = new URLSearchParams(searchParams);
+    if (referralCode) params.set('ref', referralCode);
+    else params.delete('ref');
+    navigate({ pathname: path, search: params.toString() }, { state: location.state });
   };
 
   return (
@@ -166,9 +164,9 @@ const AuthPage: React.FC = () => {
       <div className="relative w-full max-w-md">
         {/* Logo */}
         <div className="text-center mb-8">
-          <div
+          <Link
             className="inline-flex items-center gap-2 cursor-pointer"
-            onClick={() => navigate('/')}
+            to="/"
           >
             <div className="bg-gradient-to-br from-brand-500 to-brand-600 p-2.5 rounded-xl shadow-lg shadow-brand-500/30">
               <Megaphone size={28} className="text-white" />
@@ -176,7 +174,7 @@ const AuthPage: React.FC = () => {
             <span className="text-2xl font-bold">
               Chat<span className="text-brand-400">Scream</span>
             </span>
-          </div>
+          </Link>
         </div>
 
         {/* Auth Card */}
@@ -216,13 +214,15 @@ const AuthPage: React.FC = () => {
             {/* Name Field (Signup Only) */}
             {mode === 'signup' && (
               <div>
-                <label className="block text-sm font-medium text-gray-300 mb-2">Full Name</label>
+                <label htmlFor="auth-name" className="block text-sm font-medium text-gray-300 mb-2">Full Name</label>
                 <div className="relative">
                   <User
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
                     size={18}
                   />
                   <input
+                    id="auth-name"
+                    autoComplete="name"
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
@@ -236,13 +236,15 @@ const AuthPage: React.FC = () => {
 
             {/* Email Field */}
             <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Email Address</label>
+              <label htmlFor="auth-email" className="block text-sm font-medium text-gray-300 mb-2">Email Address</label>
               <div className="relative">
                 <Mail
                   className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
                   size={18}
                 />
                 <input
+                  id="auth-email"
+                  autoComplete="email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -256,13 +258,15 @@ const AuthPage: React.FC = () => {
             {/* Password Field (Login & Signup) */}
             {mode !== 'reset' && (
               <div>
-                <label className="block text-sm font-medium text-gray-300 mb-2">Password</label>
+                <label htmlFor="auth-password" className="block text-sm font-medium text-gray-300 mb-2">Password</label>
                 <div className="relative">
                   <Lock
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
                     size={18}
                   />
                   <input
+                    id="auth-password"
+                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -273,6 +277,7 @@ const AuthPage: React.FC = () => {
                   />
                   <button
                     type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300"
                   >
@@ -285,7 +290,7 @@ const AuthPage: React.FC = () => {
             {/* Referral Code (Signup Only) */}
             {mode === 'signup' && (
               <div>
-                <label className="block text-sm font-medium text-gray-300 mb-2">
+                <label htmlFor="auth-referral" className="block text-sm font-medium text-gray-300 mb-2">
                   Referral Code <span className="text-gray-500">(optional)</span>
                 </label>
                 <div className="relative">
@@ -294,6 +299,7 @@ const AuthPage: React.FC = () => {
                     size={18}
                   />
                   <input
+                    id="auth-referral"
                     type="text"
                     value={referralCode}
                     onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
