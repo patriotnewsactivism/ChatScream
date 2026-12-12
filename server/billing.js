@@ -28,9 +28,9 @@
  */
 
 import express from 'express';
-import { LIVE_PRICE_TO_PLAN } from './webhooks/stripe.js';
 import {
   getPurchasablePlans,
+  getPublicPlans,
   getPlan,
   normalizePlanId,
   isPlaceholderPriceId,
@@ -53,14 +53,11 @@ const MIN_SCREAM_CENTS = 500; // $5 minimum, enforced client-side too
 const MAX_SCREAM_CENTS = 50000; // $500 cap per donation
 
 /**
- * Item 21: the accepted Stripe price -> plan map. Legacy live price IDs
- * (LIVE_PRICE_TO_PLAN, grandfathered subscribers) plus the item 21
- * tiers' price IDs from the server environment. Placeholders are never
- * in the map: an unconfigured tier cannot be bought, and checkout
- * answers 400 "unknown price" for it. Exported for tests.
+ * Only new self-serve prices can start checkout. The webhook still
+ * recognizes grandfathered prices for existing subscriptions.
  */
 export const buildPriceToPlanMap = (env = process.env) => {
-  const map = { ...LIVE_PRICE_TO_PLAN };
+  const map = Object.create(null);
   for (const tier of getPurchasablePlans()) {
     if (!tier.serverPriceIdEnv) continue;
     const priceId = resolvePriceId(tier.id, env);
@@ -101,6 +98,15 @@ const isHttpUrl = (value) => {
   }
 };
 
+const isCheckoutReturnUrl = (value) => {
+  if (!isHttpUrl(value)) return false;
+  const url = new URL(value);
+  const base = new URL(getAppBaseUrl());
+  return url.origin === base.origin ||
+    (url.protocol === 'https:' && (url.hostname === 'chatscream.live' || url.hostname.endsWith('.chatscream.live'))) ||
+    (process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1'].includes(url.hostname));
+};
+
 const cleanText = (value, maxLength) =>
   String(value || '')
     .trim()
@@ -124,14 +130,15 @@ export const createBillingRouter = ({
   // false until the price exists in Stripe. No auth: the landing page
   // shows pricing to signed-out visitors too.
   router.get('/plans', (req, res) => {
-    const plans = getPurchasablePlans().map((tier) => {
+    const plans = getPublicPlans().map((tier) => {
       const priceId = resolvePriceId(tier.id, process.env);
       return {
         id: tier.id,
         name: tier.name,
         description: tier.description,
-        price: tier.price,
-        priceCents: tier.priceCents,
+        price: tier.contactOnly ? null : tier.price,
+        priceCents: tier.contactOnly ? null : tier.priceCents,
+        contactOnly: tier.contactOnly === true,
         interval: tier.interval,
         popular: tier.popular === true,
         features: [...tier.features],
@@ -213,7 +220,8 @@ export const createBillingRouter = ({
         message: 'This plan is not on sale yet — its Stripe price has not been configured.',
       });
     }
-    if (!buildPriceToPlanMap()[priceId]) {
+    const planId = buildPriceToPlanMap()[priceId];
+    if (!planId) {
       return res.status(400).json({ message: 'Unknown price. Choose a plan from the pricing page.' });
     }
     if (req.body?.userId && String(req.body.userId) !== uid) {
@@ -221,18 +229,27 @@ export const createBillingRouter = ({
     }
     const successUrl = req.body?.successUrl;
     const cancelUrl = req.body?.cancelUrl;
-    if (!isHttpUrl(successUrl) || !isHttpUrl(cancelUrl)) {
-      return res.status(400).json({ message: 'successUrl and cancelUrl must be valid URLs.' });
+    if (!isCheckoutReturnUrl(successUrl) || !isCheckoutReturnUrl(cancelUrl)) {
+      return res.status(400).json({ message: 'successUrl and cancelUrl must be ChatScream URLs.' });
     }
 
     const record = await getUserByUid(uid);
     if (!record) return res.status(401).json({ message: 'User not found.' });
 
+    if (record.profile?.subscription?.plan && normalizePlanId(record.profile.subscription.plan) !== 'free') {
+      return res.status(409).json({ message: 'Manage your existing subscription in the billing portal.' });
+    }
+
     try {
+      const price = await stripe.prices.retrieve(priceId);
+      if (!price.active || price.currency !== 'usd' || price.unit_amount !== getPlan(planId).priceCents ||
+          price.recurring?.interval !== 'month' || price.recurring?.interval_count !== 1) {
+        return res.status(503).json({ message: 'Checkout is unavailable for this plan until its monthly price is verified.' });
+      }
       let customerId = record.profile?.stripeCustomerId;
       if (!customerId) {
         const customer = await stripe.customers.create({
-          email: req.body?.userEmail || record.profile?.email || undefined,
+          email: record.profile?.email || record.email || undefined,
           metadata: { uid },
         });
         customerId = customer.id;
@@ -250,8 +267,11 @@ export const createBillingRouter = ({
         line_items: [{ price: priceId, quantity: 1 }],
         success_url: successUrl,
         cancel_url: cancelUrl,
+        allow_promotion_codes: true,
+        subscription_data: { metadata: { uid, plan: planId } },
         metadata: {
           uid,
+          plan: planId,
           ...(referralCode ? { referralCode } : {}),
         },
       });

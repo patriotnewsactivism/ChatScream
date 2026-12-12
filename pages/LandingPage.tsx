@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import AuthStatusBanner from '../components/AuthStatusBanner';
-import { getPurchasablePlans, formatPrice } from '../services/stripe';
+import { getPublicPlans, formatPrice } from '../services/stripe';
 import {
   Play,
   Radio,
@@ -490,7 +490,7 @@ const LandingPage: React.FC = () => {
           </div>
 
           <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {getPurchasablePlans().map((plan) => {
+            {getPublicPlans().map((plan) => {
               const featured = plan.popular === true;
               return (
                 <div
@@ -511,8 +511,8 @@ const LandingPage: React.FC = () => {
                     {plan.description}
                   </p>
                   <div className="mt-4 flex items-baseline gap-1">
-                    <span className="text-3xl font-black">{formatPrice(plan.price)}</span>
-                    <span className="text-sm text-gray-500">/{plan.interval}</span>
+                    <span className="text-3xl font-black">{plan.contactOnly ? 'Custom pricing' : formatPrice(plan.price)}</span>
+                    {!plan.contactOnly && <span className="text-sm text-gray-500">/{plan.interval}</span>}
                   </div>
                   <ul className="mt-6 space-y-2.5 flex-1">
                     {plan.features.map((f) => (
@@ -523,14 +523,14 @@ const LandingPage: React.FC = () => {
                     ))}
                   </ul>
                   <Link
-                    to={user ? '/pricing' : `/signup${referralCode ? `?ref=${referralCode}` : ''}`}
+                    to={plan.contactOnly ? '/contact' : plan.id === 'free' && !user ? `/signup${referralCode ? `?ref=${referralCode}` : ''}` : `/pricing${referralCode ? `?ref=${encodeURIComponent(referralCode)}` : ''}`}
                     className={`mt-6 text-center px-4 py-2.5 rounded-xl font-bold text-sm transition-colors ${
                       featured
                         ? 'bg-brand-500 hover:bg-brand-600'
                         : 'border border-gray-700 hover:border-gray-500'
                     }`}
                   >
-                    {plan.price === 0 ? 'Start free' : `Choose ${plan.name}`}
+                    {plan.contactOnly ? 'Contact us' : plan.price === 0 ? 'Start free' : `Choose ${plan.name}`}
                   </Link>
                 </div>
               );

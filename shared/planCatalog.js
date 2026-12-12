@@ -54,6 +54,8 @@
  * @property {number} priceCents — cents / month
  * @property {'month'} interval
  * @property {boolean} purchasable — false for grandfathered legacy tiers
+ * @property {boolean} [contactOnly] — listed publicly but not self-serve
+ * @property {string[]} [previousPriceEnv] — Stripe webhook compatibility only
  * @property {boolean} legacy — true for grandfathered tiers
  * @property {boolean} [popular] — highlighted on the pricing page
  * @property {string|null} stripePriceIdEnv — client env var holding the Stripe price id (null for Free)
@@ -119,13 +121,14 @@ const existingTiers = [
     id: 'creator',
     name: 'Creator',
     description: 'Multistreaming, custom branding and advanced audio for working creators',
-    price: 9.99,
-    priceCents: 999,
+    price: 20,
+    priceCents: 2000,
     interval: 'month',
     purchasable: true,
     legacy: false,
-    stripePriceIdEnv: 'VITE_STRIPE_CREATOR_999_PRICE_ID',
-    serverPriceIdEnv: 'STRIPE_PRICE_CREATOR_999',
+    stripePriceIdEnv: 'VITE_STRIPE_CREATOR_2000_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_CREATOR_2000',
+    previousPriceEnv: ['STRIPE_PRICE_CREATOR_999', 'VITE_STRIPE_CREATOR_999_PRICE_ID'],
     features: [
       'Multistreaming to 3 destinations',
       'Unlimited local device streaming',
@@ -167,14 +170,14 @@ const existingTiers = [
     id: 'professional',
     name: 'Professional',
     description: 'Remote cameras, cloud recording and production rundowns',
-    price: 19.99,
-    priceCents: 1999,
+    price: 80,
+    priceCents: 8000,
     interval: 'month',
     purchasable: true,
     legacy: false,
-    popular: true,
-    stripePriceIdEnv: 'VITE_STRIPE_PROFESSIONAL_PRICE_ID',
-    serverPriceIdEnv: 'STRIPE_PRICE_PROFESSIONAL',
+    stripePriceIdEnv: 'VITE_STRIPE_PROFESSIONAL_8000_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_PROFESSIONAL_8000',
+    previousPriceEnv: ['STRIPE_PRICE_PROFESSIONAL', 'VITE_STRIPE_PROFESSIONAL_PRICE_ID'],
     features: [
       'Multistreaming to 5 destinations',
       'Unlimited local device streaming',
@@ -467,10 +470,11 @@ export const PLAN_TIERS = Object.freeze([
     id: 'starter',
     name: 'Starter',
     description: 'Stream to two destinations with a clean studio',
-    price: 5.99,
-    priceCents: 599,
-    stripePriceIdEnv: 'VITE_STRIPE_STARTER_599_PRICE_ID',
-    serverPriceIdEnv: 'STRIPE_PRICE_STARTER_599',
+    price: 8,
+    priceCents: 800,
+    stripePriceIdEnv: 'VITE_STRIPE_STARTER_800_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_STARTER_800',
+    previousPriceEnv: ['STRIPE_PRICE_STARTER_599', 'VITE_STRIPE_STARTER_599_PRICE_ID'],
     features: ['2 streaming destinations', 'Local recording', '5 saved scenes', 'No watermark', '10 GB DVR storage'],
     limits: Object.freeze({ ...freeTier.limits, destinations: 2, savedScenes: 5, storageGB: 10, chatScreams: 25 }),
     flags: Object.freeze({ ...freeTier.flags, multistreaming: true, hasWatermark: false }),
@@ -480,10 +484,11 @@ export const PLAN_TIERS = Object.freeze([
     id: 'broadcaster',
     name: 'Broadcaster',
     description: 'Bring on a remote guest and stream to four destinations',
-    price: 14.99,
-    priceCents: 1499,
-    stripePriceIdEnv: 'VITE_STRIPE_BROADCASTER_PRICE_ID',
-    serverPriceIdEnv: 'STRIPE_PRICE_BROADCASTER',
+    price: 45,
+    priceCents: 4500,
+    stripePriceIdEnv: 'VITE_STRIPE_BROADCASTER_4500_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_BROADCASTER_4500',
+    previousPriceEnv: ['STRIPE_PRICE_BROADCASTER', 'VITE_STRIPE_BROADCASTER_PRICE_ID'],
     features: [
       '4 streaming destinations', 'Unlimited saved scenes', '1 remote camera',
       'Custom branding', 'Advanced audio', 'No watermark', '50 GB DVR storage',
@@ -494,10 +499,14 @@ export const PLAN_TIERS = Object.freeze([
     ...broadcastTier,
     id: 'enterprise-studio',
     name: 'Enterprise',
-    purchasable: true,
+    description: 'Talk to us about a multi-operator studio for your organization',
+    purchasable: false,
+    contactOnly: true,
     legacy: false,
-    stripePriceIdEnv: 'VITE_STRIPE_ENTERPRISE_STUDIO_PRICE_ID',
-    serverPriceIdEnv: 'STRIPE_PRICE_ENTERPRISE_STUDIO',
+    stripePriceIdEnv: null,
+    serverPriceIdEnv: null,
+    previousPriceEnv: ['STRIPE_PRICE_ENTERPRISE_STUDIO', 'VITE_STRIPE_ENTERPRISE_STUDIO_PRICE_ID'],
+    features: ['Team directing', 'Custom branding', 'Production rundowns'],
   }),
 ]);
 
@@ -529,6 +538,11 @@ export const getPlan = (plan) => PLAN_BY_ID[normalizePlanId(plan)];
 /** Purchasable tiers in ascending price order — what the pricing page renders. */
 export const getPurchasablePlans = () =>
   PLAN_TIERS.filter((tier) => tier.purchasable).sort((a, b) => a.priceCents - b.priceCents);
+
+/** The public offer includes sales-assisted Enterprise after the monthly tiers. */
+export const getPublicPlans = () => [
+  ...getPurchasablePlans(), ...PLAN_TIERS.filter((tier) => tier.contactOnly),
+];
 
 /** Grandfathered tiers, kept only so existing subscribers keep working. */
 export const getLegacyPlans = () => PLAN_TIERS.filter((tier) => tier.legacy);
@@ -572,7 +586,7 @@ export const cheapestTierAllowing = (feature, currentUsage) => {
   const used = Math.max(0, Math.floor(Number(currentUsage) || 0));
   // Deliberately NOT implemented via checkLimit: checkLimit calls this
   // for its upgrade hint, so routing through it would recurse forever.
-  for (const tier of getPurchasablePlans()) {
+  for (const tier of getPublicPlans()) {
     const limit = Number(tier.limits[feature]);
     if (limit === -1 || (Number.isFinite(limit) && used < limit)) return tier;
   }
@@ -664,7 +678,7 @@ export const checkFeature = (planId, flag) => {
       upgradePlan: null,
     };
   }
-  const upgrade = getPurchasablePlans().find((tier) => tier.flags[flag] === true) || null;
+  const upgrade = getPublicPlans().find((tier) => tier.flags[flag] === true) || null;
   return {
     allowed: false,
     message:

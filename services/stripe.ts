@@ -9,6 +9,7 @@
 import { buildApiUrl } from './apiClient';
 import {
   PLAN_TIERS,
+  getPublicPlans as getCatalogPublicPlans,
   clientPriceId,
   getPlan as getCatalogPlan,
   getPurchasablePlans as getCatalogPurchasablePlans,
@@ -39,6 +40,7 @@ export interface PricingPlan {
   hasWatermark: boolean;
   purchasable: boolean;
   legacy: boolean;
+  contactOnly?: boolean;
   flags: CatalogPlanTier['flags'];
 }
 
@@ -82,6 +84,7 @@ const toPricingPlan = (tier: CatalogPlanTier): PricingPlan => ({
   hasWatermark: tier.flags.hasWatermark,
   purchasable: tier.purchasable,
   legacy: tier.legacy,
+  contactOnly: tier.contactOnly === true,
   flags: tier.flags,
 });
 
@@ -90,6 +93,8 @@ export const PRICING_PLANS: PricingPlan[] = PLAN_TIERS.map(toPricingPlan);
 /** Purchasable tiers in ascending price order — what the pricing page renders. */
 export const getPurchasablePlans = (): PricingPlan[] =>
   getCatalogPurchasablePlans().map(toPricingPlan);
+
+export const getPublicPlans = (): PricingPlan[] => getCatalogPublicPlans().map(toPricingPlan);
 
 /** True when the plan's Stripe price is a placeholder (not configured yet). */
 export const isPlanCheckoutReady = (plan: PricingPlan): boolean =>

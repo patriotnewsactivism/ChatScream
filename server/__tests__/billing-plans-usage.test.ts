@@ -56,13 +56,13 @@ const makeUser = (plan) => ({
 });
 
 describe('buildPriceToPlanMap', () => {
-  it('keeps the legacy live prices and adds env-configured new prices', () => {
+  it('keeps legacy prices out of new checkout', () => {
     const map = buildPriceToPlanMap({
-      STRIPE_PRICE_PROFESSIONAL: 'price_prof_live',
+      STRIPE_PRICE_PROFESSIONAL_8000: 'price_prof_live',
       STRIPE_PRICE_CREATOR_999: '',
       STRIPE_PRICE_BROADCAST: 'price_placeholder_broadcast',
     });
-    expect(map['price_1U4uH8Q38lVRBBaogRLIp28w']).toBe('pro');
+    expect(map['price_1U4uH8Q38lVRBBaogRLIp28w']).toBeUndefined();
     expect(map['price_prof_live']).toBe('professional');
     expect(map['price_placeholder_broadcast']).toBeUndefined();
   });
@@ -89,6 +89,7 @@ describe('billing router (item 21 endpoints)', () => {
     state.users.clear();
     state.putCalls.length = 0;
     state.stripe = {
+      prices: { retrieve: vi.fn(async () => ({ active: true, currency: 'usd', unit_amount: 8000, recurring: { interval: 'month', interval_count: 1 } })) },
       customers: {
         create: vi.fn(async () => ({ id: 'cus_test_1' })),
       },
@@ -123,13 +124,13 @@ describe('billing router (item 21 endpoints)', () => {
     expect(data.plans.map((p) => p.id)).toEqual([
       'free', 'starter', 'creator', 'broadcaster', 'professional', 'enterprise-studio',
     ]);
-    expect(data.plans.map((p) => p.price)).toEqual([0, 5.99, 9.99, 14.99, 19.99, 59.99]);
+    expect(data.plans.map((p) => p.price)).toEqual([0, 8, 20, 45, 80, null]);
     expect(data.plans.every((p) => p.checkoutReady === false)).toBe(true);
     expect(data.plans.find((p) => p.id === 'professional').limits.cloudHours).toBe(8);
   });
 
   it('GET /plans reports checkoutReady true once a price is configured', async () => {
-    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL', 'price_prof_live');
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_8000', 'price_prof_live');
     await start();
     const res = await fetch(`${base}/api/billing/plans`);
     const data = await res.json();
@@ -169,16 +170,16 @@ describe('billing router (item 21 endpoints)', () => {
     expect(data.quotas.cloudHours).toMatchObject({ used: 0, limit: 0 });
   });
 
-  it('POST /create-checkout accepts a legacy live price and an env-configured new price', async () => {
-    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL', 'price_prof_live');
+  it('POST /create-checkout rejects the legacy price and validates the new price', async () => {
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_8000', 'price_prof_live');
     state.users.set('user-1', makeUser('free'));
     await start();
     const body = (priceId) => ({
       priceId,
       userId: 'user-1',
       userEmail: 'creator@example.com',
-      successUrl: 'https://app.example.com/success',
-      cancelUrl: 'https://app.example.com/cancel',
+      successUrl: 'https://chatscream.live/success',
+      cancelUrl: 'https://chatscream.live/cancel',
     });
 
     const legacy = await fetch(`${base}/api/billing/create-checkout`, {
@@ -186,8 +187,7 @@ describe('billing router (item 21 endpoints)', () => {
       headers: { Authorization: 'Bearer tok-user-1', 'Content-Type': 'application/json' },
       body: JSON.stringify(body('price_1U4uH8Q38lVRBBaogRLIp28w')),
     });
-    expect(legacy.status).toBe(200);
-    expect((await legacy.json()).url).toBe('https://checkout.stripe.test/session-1');
+    expect(legacy.status).toBe(400);
 
     const fresh = await fetch(`${base}/api/billing/create-checkout`, {
       method: 'POST',
@@ -195,6 +195,14 @@ describe('billing router (item 21 endpoints)', () => {
       body: JSON.stringify(body('price_prof_live')),
     });
     expect(fresh.status).toBe(200);
+    state.stripe.prices.retrieve.mockResolvedValueOnce({ active: true, currency: 'usd', unit_amount: 1999, recurring: { interval: 'month', interval_count: 1 } });
+    const mismatch = await fetch(`${base}/api/billing/create-checkout`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-user-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body('price_prof_live')),
+    });
+    expect(mismatch.status).toBe(503);
+    expect(state.stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
   });
 
   it('POST /create-checkout refuses unknown and placeholder prices', async () => {
@@ -204,8 +212,8 @@ describe('billing router (item 21 endpoints)', () => {
       priceId,
       userId: 'user-1',
       userEmail: 'creator@example.com',
-      successUrl: 'https://app.example.com/success',
-      cancelUrl: 'https://app.example.com/cancel',
+      successUrl: 'https://chatscream.live/success',
+      cancelUrl: 'https://chatscream.live/cancel',
     });
 
     const unknown = await fetch(`${base}/api/billing/create-checkout`, {
