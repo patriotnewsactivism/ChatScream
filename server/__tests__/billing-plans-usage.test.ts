@@ -114,14 +114,16 @@ describe('billing router (item 21 endpoints)', () => {
     }
   });
 
-  it('GET /plans lists the four purchasable tiers with checkoutReady false until configured', async () => {
+  it('GET /plans lists six tiers with checkoutReady false until configured', async () => {
     await start();
     const res = await fetch(`${base}/api/billing/plans`);
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.currency).toBe('USD');
-    expect(data.plans.map((p) => p.id)).toEqual(['free', 'creator', 'professional', 'broadcast']);
-    expect(data.plans.map((p) => p.price)).toEqual([0, 9.99, 19.99, 59.99]);
+    expect(data.plans.map((p) => p.id)).toEqual([
+      'free', 'starter', 'creator', 'broadcaster', 'professional', 'enterprise-studio',
+    ]);
+    expect(data.plans.map((p) => p.price)).toEqual([0, 5.99, 9.99, 14.99, 19.99, 59.99]);
     expect(data.plans.every((p) => p.checkoutReady === false)).toBe(true);
     expect(data.plans.find((p) => p.id === 'professional').limits.cloudHours).toBe(8);
   });

@@ -17,6 +17,7 @@ import {
   validateLiveKitFeedDescriptor,
   virtualStudioLayoutRects,
   placeAvatarsInScene,
+  buildAnchorProgram,
   buildAvatarScriptFeed,
   sendAvatarScript,
   AvatarDirectorState,
@@ -48,6 +49,26 @@ describe('studio personas (item 23)', () => {
     expect(isStudioPersona('marcus-cole')).toBe(true);
     expect(isStudioPersona('nobody')).toBe(false);
     expect(getStudioPersona('nobody')).toBeNull();
+  });
+});
+
+describe('on-screen anchors', () => {
+  const anchors = STUDIO_PERSONAS.slice(0, 2).map((persona, index) => ({
+    persona, connected: true, speaking: index === 1,
+  }));
+
+  it('adds live anchor layers without editing the selected scene', () => {
+    const scene = { id: 'camera', name: 'Camera', sources: [] };
+    const program = buildAnchorProgram(scene, anchors, 'corner');
+    expect(program?.id).toBe(scene.id);
+    expect(program?.sources.map((source) => source.deviceId)).toEqual(['avatar:marcus-cole', 'avatar:hank-vance']);
+    expect(scene.sources).toEqual([]);
+    expect(buildAnchorProgram(scene, [], 'corner')).toBe(scene);
+  });
+
+  it('keeps only the cued anchor and invited guest in an interview', () => {
+    const program = buildAnchorProgram(null, anchors, 'interview', { id: 'g1', displayName: 'Guest' });
+    expect(program?.sources.map((source) => source.deviceId)).toEqual(['avatar:hank-vance', 'guest:g1']);
   });
 });
 

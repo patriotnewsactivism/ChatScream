@@ -251,8 +251,8 @@ through the program audio mix. The AI Anchor reads operator-entered scripts.
 
 Choose a scene, open **AI talent → AI Anchor**, and select an available
 persona. **Corner** keeps the scene visible and **Solo anchor** fills the
-frame. Enter a line and select **Read script aloud**. Use the **Audience
-Monitor** in the audio mixer to hear the program audio locally. The studio
+frame. Enter a line and select **Read script aloud**. Use **Live Monitor**
+in the audio mixer to hear the program audio locally. The studio
 uses the same program feed for the preview, local recording and livestream.
 Select **Remove** to take the anchor out of the program and release the
 Anam session. **AI Co-Host** controls the chat assistant.

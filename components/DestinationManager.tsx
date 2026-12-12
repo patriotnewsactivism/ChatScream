@@ -13,7 +13,6 @@ import {
   Info,
   Eye,
   EyeOff,
-  Lock,
   AlertTriangle,
   Zap,
   Settings,
@@ -545,9 +544,6 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
     }
   };
 
-  const handleOAuthAddDestination = async (option: OAuthOption) => {
-    await handleOAuthPrimaryAction(option);
-  };
 
   return (
     <div className="bg-gradient-to-b from-dark-800 to-dark-900 p-4 rounded-xl border border-gray-700/80 h-full flex flex-col">
@@ -691,109 +687,57 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {visibleOAuthOptions.map((option) => (
-              <div
-                key={option.platform}
-                className={`flex items-start gap-3 p-3 rounded-lg border transition-all text-left bg-dark-900/80 hover:border-brand-500/60 hover:shadow-lg hover:shadow-brand-900/30 ${
-                  isStreaming || !destinationLimit.allowed ? 'opacity-50' : 'border-gray-600'
-                }`}
-              >
-                <div className="mt-0.5">{option.icon}</div>
-                <div className="flex-1 space-y-2 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm">{option.label}</span>
-                  </div>
-                  <p className="text-xs text-gray-300 leading-relaxed">{option.description}</p>
-                  <div className="inline-flex items-center gap-1 text-[11px] text-brand-200 bg-brand-900/40 px-2 py-1 rounded-full border border-brand-500/20">
-                    <Lock size={12} /> Secure OAuth sign-in
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-[11px] truncate ${
-                        isPlatformConnected(option.oauthPlatform)
-                          ? 'text-emerald-300'
-                          : 'text-gray-500'
-                      }`}
-                    >
-                      {isPlatformConnected(option.oauthPlatform)
-                        ? getConnectedLabel(option.oauthPlatform)
-                        : 'Not connected'}
-                    </span>
-                    <div className="flex items-center gap-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {visibleOAuthOptions.map((option) => {
+              const connected = isPlatformConnected(option.oauthPlatform);
+              const busy = connectingPlatform === option.oauthPlatform;
+              const action = !connected ? `Connect ${option.label}` :
+                option.oauthPlatform === 'youtube' ? 'Select channel' :
+                option.oauthPlatform === 'facebook' ? 'Select Page' : 'Add destination';
+              return (
+                <div key={option.platform} className="flex items-start gap-3 rounded-lg border border-gray-700 bg-dark-900/80 p-3">
+                  <div className="mt-0.5">{option.icon}</div>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-sm font-semibold">{option.label}</span>
                       {onOpenAdmin && (
-                        <button
-                          type="button"
-                          onClick={onOpenAdmin}
-                          disabled={isStreaming}
-                          className="text-[11px] px-2 py-1 rounded bg-gray-800/80 hover:bg-gray-800 border border-gray-600 text-gray-200 disabled:opacity-50"
-                          title="Open Admin Portal (OAuth IDs)"
-                        >
+                        <button type="button" onClick={onOpenAdmin} disabled={isStreaming} title="OAuth configuration" aria-label={`${option.label} OAuth configuration`}>
                           <Settings size={14} />
                         </button>
                       )}
+                    </div>
+                    <p className="text-xs text-gray-300">{option.description}</p>
+                    {connected && <p className="truncate text-xs text-emerald-300">{getConnectedLabel(option.oauthPlatform)}</p>}
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          void handleOAuthPrimaryAction(option);
-                        }}
-                        disabled={
-                          isStreaming ||
-                          !destinationLimit.allowed ||
-                          connectingPlatform === option.oauthPlatform ||
-                          (option.oauthPlatform === 'youtube' && youtubeChannelsLoading)
-                        }
-                        className="text-[11px] px-2 py-1 rounded bg-brand-600 hover:bg-brand-500 text-white disabled:opacity-50 flex items-center gap-1"
-                        aria-label={`Connect ${option.label}`}
+                        onClick={() => void handleOAuthPrimaryAction(option)}
+                        disabled={isStreaming || !destinationLimit.allowed || busy}
+                        className="rounded bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-500 disabled:opacity-50"
                       >
-                        {connectingPlatform === option.oauthPlatform ? (
-                          <>
-                            <Loader2 size={10} className="animate-spin" />
-                            Opening...
-                          </>
-                        ) : option.oauthPlatform === 'youtube' && isPlatformConnected('youtube') ? (
-                          youtubeChannelsLoading ? (
-                            'Loading...'
-                          ) : (
-                            'Select channel'
-                          )
-                        ) : (
-                          `Connect ${option.label}`
-                        )}
+                        {busy ? 'Opening...' : action}
                       </button>
+                      {connected && (
+                        <button
+                          type="button"
+                          onClick={() => handleConnectOAuth(option.oauthPlatform)}
+                          disabled={isStreaming}
+                          className="rounded px-2 py-1.5 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50"
+                          aria-label={`Reconnect ${option.label}`}
+                        >
+                          Reconnect
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleOAuthAddDestination(option);
-                    }}
-                    aria-label={`Add ${option.label} destination`}
-                    disabled={
-                      isStreaming ||
-                      !destinationLimit.allowed ||
-                      connectingPlatform === option.oauthPlatform ||
-                      (option.oauthPlatform === 'youtube' && youtubeChannelsLoading)
-                    }
-                    className="w-full text-[11px] px-2 py-2 rounded bg-gray-800/80 hover:bg-gray-800 border border-gray-600 text-gray-200 disabled:opacity-50"
-                  >
-                    {isPlatformConnected(option.oauthPlatform)
-                      ? option.oauthPlatform === 'youtube'
-                        ? 'Select channel'
-                        : option.oauthPlatform === 'facebook'
-                          ? 'Select page'
-                          : 'Add destination'
-                      : `Connect ${option.label}`}
-                  </button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           {visibleOAuthOptions.length === 0 && (
             <div className="space-y-2">
               <p className="text-xs text-amber-300 mb-3">
-                OAuth quick-connect requires a provider client ID and server-side secret on Cloud
-                Run. Ask an admin to configure both.
+                An admin can enable account connections by configuring provider credentials on Hermes.
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {oauthOptions.map((option) => (

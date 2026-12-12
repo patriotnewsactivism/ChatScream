@@ -150,7 +150,7 @@ export default function AITalentPanel({
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold text-white leading-tight">AI Talent</div>
             <div className="text-[10px] text-gray-400 truncate">
-              Co-host, producer and anchor — one brain, one switchboard.
+              Chat, production suggestions, and on-screen anchors
             </div>
           </div>
           <span

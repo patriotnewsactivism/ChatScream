@@ -67,7 +67,7 @@ export interface AvatarStudioPanelProps {
   /** Script text the director is drafting for the cued avatar. */
   scriptText: string;
   onScriptChange: (text: string) => void;
-  /** Send the drafted script to the cued avatar's teleprompter feed. */
+  /** Read the drafted script through the cued avatar's audio channel. */
   onSendScript: (personaId: string, scriptText: string) => void;
   /** Live-interview mode: avatar + guest side by side. */
   interviewMode: boolean;
@@ -126,7 +126,7 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
   return (
     <section aria-label="Virtual anchors" data-testid="avatar-studio-panel" className="bg-dark-800 border border-gray-700 rounded-lg p-4 space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+        <h2 className="text-sm font-semibold text-white flex flex-none items-center gap-2">
           <Users size={16} /> Anchor controls
         </h2>
         <span className="text-xs text-gray-400" data-testid="avatar-provider-status">{providerNote}</span>

@@ -124,11 +124,11 @@ const SceneSelector: FC<SceneSelectorProps> = ({
                     onClick={() => onSceneSelect(scene)}
                     className="flex min-w-0 flex-1 items-center gap-2 rounded p-1 text-left hover:bg-white/5"
                   >
-                    <div className="w-16 shrink-0 overflow-hidden rounded border border-gray-700">
+                    <div className="w-12 shrink-0 overflow-hidden rounded border border-gray-700">
                       <SceneThumbnail scene={scene} cameraStream={cameraStream} screenStream={screenStream} fps={4} className="block" />
                     </div>
                     <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium text-gray-100" title={scene.name}>{scene.name}</span>
+                      <span className="block break-words text-sm font-medium text-gray-100" title={scene.name}>{scene.name}</span>
                       {selected && <span className="block text-xs text-sky-300">Active</span>}
                     </span>
                   </button>

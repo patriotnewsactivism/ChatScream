@@ -56,7 +56,7 @@ describe('DestinationManager quick connect', () => {
     );
 
     const addFacebookButton = await screen.findByRole('button', {
-      name: /Add Facebook destination/i,
+      name: 'Connect Facebook',
     });
     fireEvent.click(addFacebookButton);
 
@@ -76,11 +76,7 @@ describe('DestinationManager quick connect', () => {
       />,
     );
 
-    // Two YouTube controls exist while streaming — the quick-connect button and
-    // the manual "add destination" fallback. Both must be locked, so assert on
-    // each by its accessible name rather than a substring that matches both.
     expect(await screen.findByRole('button', { name: /Connect YouTube/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Add YouTube destination/i })).toBeDisabled();
   });
 
   it('hides unsupported quick connect providers from UI', async () => {

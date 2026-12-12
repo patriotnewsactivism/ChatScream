@@ -144,7 +144,7 @@ describe('PricingPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders the four tiers with the proposed prices from the catalog', () => {
+  it('renders the included tiers and their monthly prices', () => {
     mockUseAuth.mockReturnValue(authState(null));
     renderPage();
     for (const name of ['Free', 'Creator', 'Professional', 'Enterprise']) {
@@ -207,6 +207,7 @@ describe('PricingPage', () => {
         plans: TEST_PLANS.map((p) => ({
           id: p.id,
           checkoutReady: p.id !== 'enterprise-studio',
+          stripePriceId: p.id === 'enterprise-studio' ? null : p.stripePriceId,
         })),
       }),
     });

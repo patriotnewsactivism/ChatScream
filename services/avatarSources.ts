@@ -55,6 +55,18 @@ export const STUDIO_PERSONAS: readonly AvatarPersona[] = [
     provider: 'mock',
     color: '#b45309',
   },
+  {
+    id: 'victoria-hayes',
+    name: 'Victoria Hayes',
+    title: 'Correspondent, We The People News',
+    provider: 'anam',
+  },
+  {
+    id: 'wtp-reporter',
+    name: 'WTP Reporter',
+    title: 'Reporter, We The People News',
+    provider: 'anam',
+  },
 ] as const;
 
 export function getStudioPersona(personaId: string): AvatarPersona | null {

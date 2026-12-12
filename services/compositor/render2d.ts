@@ -250,6 +250,7 @@ export function drawContentLayers(
       hasScreenStream: state.hasScreenStream,
       resolveImage: state.resolveImage,
       resolveVideo: state.resolveVideo,
+      resolveGuest: state.resolveGuest,
       mirrorCamera: state.mirrorCamera,
       chromaKey: state.chromaKey,
       portrait: state.portrait,

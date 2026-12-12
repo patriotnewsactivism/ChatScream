@@ -155,6 +155,7 @@ const youtubeStub = (url: string, init?: RequestInit): Response => {
       items: [
         {
           id: 'STREAM1',
+          snippet: { title: 'ChatScream Stream test', channelId: 'UC_TEST' },
           cdn: {
             ingestionInfo: {
               streamName: 'yt-key-1',
@@ -290,12 +291,13 @@ describe('destination OAuth lifecycle', () => {
       const broadcast = await fetch(`${baseUrl}/api/destinations/youtube/prepare-broadcast`, {
         method: 'POST',
         headers: authed(token),
-        body: JSON.stringify({ title: 'Test Stream' }),
+        body: JSON.stringify({ title: 'Test Stream', channelId: 'UC_TEST' }),
       });
       expect(broadcast.status).toBe(200);
       const broadcastPayload = await broadcast.json();
       expect(broadcastPayload.broadcastId).toBe('BC1');
       expect(broadcastPayload.streamId).toBe('STREAM1');
+      expect(broadcastPayload.streamKey).toBe('yt-key-1');
 
       const revoke = await fetch(`${baseUrl}/api/oauth/revoke`, {
         method: 'POST',
@@ -346,7 +348,7 @@ describe('destination OAuth lifecycle', () => {
         return jsonResponse(200, {
           data: [
             {
-              id: 'PAGE1',
+              id: '123456789',
               name: 'Test Page',
               fan_count: 12,
               picture: { data: { url: 'https://example.com/p.jpg' } },
@@ -354,10 +356,11 @@ describe('destination OAuth lifecycle', () => {
           ],
         });
       }
-      if (url.includes('/PAGE1?fields=access_token')) {
+      if (url.includes('/123456789?fields=access_token')) {
         return jsonResponse(200, { access_token: 'page-token' });
       }
-      if (url.includes('/PAGE1/live_videos')) {
+      if (url.includes('/123456789/live_videos')) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ status: 'LIVE_NOW' });
         return jsonResponse(200, {
           id: 'LV1',
           secure_stream_url: 'rtmps://live-api-s.facebook.com:443/rtmp/fb-key-9',
@@ -380,13 +383,13 @@ describe('destination OAuth lifecycle', () => {
       expect(pages.status).toBe(200);
       const pagesPayload = await pages.json();
       expect(pagesPayload.pages).toEqual([
-        { id: 'PAGE1', name: 'Test Page', fanCount: 12, pictureUrl: 'https://example.com/p.jpg' },
+        { id: '123456789', name: 'Test Page', fanCount: 12, pictureUrl: 'https://example.com/p.jpg' },
       ]);
 
       const created = await fetch(`${baseUrl}/api/destinations/facebook/create-live`, {
         method: 'POST',
         headers: authed(token),
-        body: JSON.stringify({ pageId: 'PAGE1' }),
+        body: JSON.stringify({ pageId: '123456789' }),
       });
       expect(created.status).toBe(200);
       const createdPayload = await created.json();

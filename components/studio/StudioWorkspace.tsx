@@ -24,6 +24,7 @@ import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor,
 export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
   // Which AI role's detail is open in the consolidated talent panel.
   const [talentRole, setTalentRole] = useState<AITalentRole>('anchor');
+  const [talentOpen, setTalentOpen] = useState(false);
   const { setMode, isAdvanced, toggleMode } = useStudioMode();
   const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, destinations, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarProviderStatus, avatarProviderName, avatarLoading, avatarError, programScene, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
   return (
@@ -61,12 +62,12 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
                   sceneLibrary.resetScenes();
                 }}
               />
-              <GraphicsOverlay
+              {isAdvanced && <GraphicsOverlay
                 state={graphicsState}
                 onChange={setGraphicsState}
                 engineState={engineGraphics}
                 onEngineChange={setEngineGraphics}
-              />
+              />}
             </CollapsibleSection>
 
             {/* Newsroom: evidence, law, journalism, rundown */}
@@ -145,11 +146,18 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
           }}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-white">{appState.isStreaming ? 'On air' : 'Stream preview'}</h2>
-          <span className="text-xs text-gray-400">{programScene?.name ?? 'Manual layout'}</span>
-        </div>
-        <details className="rounded-lg border border-gray-800 bg-dark-900">
+        <div className={`grid min-w-0 items-start gap-3 ${talentOpen ? 'xl:grid-cols-[minmax(0,1fr)_minmax(20rem,36%)]' : ''}`}>
+          <div className={`min-w-0 space-y-2 ${talentOpen ? 'xl:order-first' : ''}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">{appState.isStreaming ? 'On air' : 'Stream preview'}</h2>
+              <span className="text-xs text-gray-400">{programScene?.name ?? 'Manual layout'}</span>
+            </div>
+            {stage}
+          </div>
+          <details
+            onToggle={(event) => setTalentOpen(event.currentTarget.open)}
+            className={`order-first min-w-0 rounded-lg border border-gray-800 bg-dark-900 ${talentOpen ? 'xl:order-last' : ''}`}
+          >
           <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-gray-100">
             AI talent {activeAvatars.some((avatar) => avatar.connected) && <span className="ml-2 text-xs text-sky-300">Connected</span>}
           </summary>
@@ -208,8 +216,8 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
               interviewGuestName,
             }}
           />
-        </details>
-        {stage}
+          </details>
+        </div>
 
         {/* Professional production tools. Open for experts, and a one-line
             disclosure for everyone else: this is the densest surface in the

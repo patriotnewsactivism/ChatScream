@@ -3361,23 +3361,35 @@ app.post(
 
 // ── Destination management routes (Assembly Bible Phase 4, item 17) ──────
 
+const getFacebookDestinationToken = async (uid) => {
+  const { account } = await getConnectedPlatformAccount(uid, 'facebook');
+  if (!account?.accessToken) {
+    throw createHttpError(400, 'Connect Facebook before selecting a Page.');
+  }
+  const expires = Date.parse(account.expiresAt);
+  if (Number.isFinite(expires) && expires <= Date.now() + 5 * 60 * 1000) {
+    return (await refreshDestinationToken(uid, 'facebook', account)).accessToken;
+  }
+  return account.accessToken;
+};
+
+const isFacebookAuthorizationError = (response, payload) =>
+  response.status === 401 || response.status === 403 || [102, 190].includes(payload?.error?.code);
+
 app.get(
   '/api/destinations/facebook/pages',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, 'facebook');
-    if (!account?.accessToken) {
-      throw createHttpError(400, 'Facebook account is not connected. Connect Facebook first.');
-    }
+    const accessToken = await getFacebookDestinationToken(req.auth.record.uid);
     const pagesRes = await fetch(
       `${FACEBOOK_BASE_URL}/me/accounts?fields=id,name,fan_count,picture.type(small)&limit=100`,
-      { headers: { Authorization: `Bearer ${account.accessToken}` } },
+      { headers: { Authorization: `Bearer ${accessToken}` } },
     );
     const pagesPayload = await parseJsonResponse(pagesRes);
     if (!pagesRes.ok) {
       const message =
         pagesPayload?.error?.message || 'Failed to list Facebook Pages.';
-      const status = pagesRes.status === 401 || pagesRes.status === 403 ? 401 : 502;
+      const status = isFacebookAuthorizationError(pagesRes, pagesPayload) ? 401 : 502;
       throw createHttpError(
         status,
         status === 401
@@ -3404,13 +3416,10 @@ app.post(
       res.status(400).json({ message: 'Select a managed Facebook Page to go live.' });
       return;
     }
-    const { account } = await getConnectedPlatformAccount(req.auth.record.uid, 'facebook');
-    if (!account?.accessToken) {
-      throw createHttpError(400, 'Facebook account is not connected. Connect Facebook first.');
-    }
+    const accessToken = await getFacebookDestinationToken(req.auth.record.uid);
     // A Page access token (not the user token) creates the LiveVideo.
     const pageTokenRes = await fetch(`${FACEBOOK_BASE_URL}/${pageId}?fields=access_token`, {
-      headers: { Authorization: `Bearer ${account.accessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
     const pageTokenPayload = await parseJsonResponse(pageTokenRes);
     const pageAccessToken = String(pageTokenPayload?.access_token || '').trim();
@@ -3418,7 +3427,7 @@ app.post(
       const message =
         pageTokenPayload?.error?.message ||
         'Could not read the selected Page. Confirm it is a Page you manage.';
-      const status = pageTokenRes.status === 401 || pageTokenRes.status === 403 ? 401 : 502;
+      const status = isFacebookAuthorizationError(pageTokenRes, pageTokenPayload) ? 401 : 502;
       throw createHttpError(
         status,
         status === 401
@@ -3440,7 +3449,7 @@ app.post(
       const message =
         livePayload?.error?.message ||
         'Facebook did not create the live video. Confirm the Page is eligible for Facebook Live.';
-      const status = liveRes.status === 401 || liveRes.status === 403 ? 401 : 502;
+      const status = isFacebookAuthorizationError(liveRes, livePayload) ? 401 : 502;
       throw createHttpError(
         status,
         status === 401
