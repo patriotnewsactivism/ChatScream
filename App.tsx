@@ -195,6 +195,7 @@ import {
 import { StudioHeader } from './components/studio/StudioHeader';
 import { StudioStage } from './components/studio/StudioStage';
 import { StudioWorkspace } from './components/studio/StudioWorkspace';
+import { StudioModeProvider } from './components/studio/studioMode';
 import { StudioTabs } from './components/studio/StudioTabs';
 import { StudioModals } from './components/studio/StudioModals';
 import OnboardingWalkthrough from './components/OnboardingWalkthrough';
@@ -2315,8 +2316,9 @@ const App: FC = () => {
   // ── render ─────────────────────────────────────────────────────────────────
 
   return (
-    <div className="flex flex-col h-screen bg-dark-950 text-white overflow-hidden">
-      <StudioHeader {...shell} />
+    <StudioModeProvider>
+      <div className="flex flex-col h-screen bg-dark-950 text-white overflow-hidden">
+        <StudioHeader {...shell} />
 
       <AuthStatusBanner />
 
@@ -2396,7 +2398,8 @@ const App: FC = () => {
           authToken={sessionToken}
         />
       )}
-    </div>
+      </div>
+    </StudioModeProvider>
   );
 };
 

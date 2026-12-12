@@ -1,9 +1,12 @@
 import type { FC } from 'react';
 import type { StudioShellProps } from './studioTypes';
-import { Clapperboard, Disc, LogOut, Palette, Play, Radio, Settings, Square } from 'lucide-react';
+import { Clapperboard, Disc, LogOut, Palette, Play, Radio, Search, Settings, Square } from 'lucide-react';
+import { OPEN_PALETTE_EVENT } from './CommandPalette';
+import { useStudioMode } from './studioMode';
 
 export const StudioHeader: FC<StudioShellProps> = (props) => {
   const { appState, branding, broadcastHealth, destinations, director, formatTime, handleBroadcast, handleRejoinBroadcast, isBroadcastStarting, isMobile, localRecording, logout, recordingQuality, resumeSessionId, setActiveTab, setRecordingQuality, setShowSettingsMenu, showSettingsMenu, streamQuality, toggleRecording, user } = props;
+  const { mode, setMode } = useStudioMode();
   return (
       <header className="flex items-center justify-between px-4 py-2 bg-dark-900 border-b border-gray-800 shrink-0">
         <div className="flex items-center gap-3">
@@ -107,6 +110,48 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* How much of the studio is on screen. Beginners get the path to
+              air; experts flip one switch (or hit Cmd+K) and nothing is lost. */}
+          <div
+            role="group"
+            aria-label="Studio detail level"
+            className="hidden items-center rounded-lg border border-gray-700 bg-dark-800 p-0.5 sm:flex"
+          >
+            {(['simple', 'advanced'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => setMode(option)}
+                aria-pressed={mode === option}
+                title={
+                  option === 'simple'
+                    ? 'Simple: the path to air, the AI staff and the stage'
+                    : 'Advanced: every panel and production tool'
+                }
+                className={`rounded-md px-2 py-1 text-[11px] font-bold capitalize transition-colors ${
+                  mode === option
+                    ? 'bg-brand-500 text-white'
+                    : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
+            className="flex items-center gap-1.5 rounded-lg border border-gray-700 bg-dark-800 px-2 py-1.5 text-[11px] font-semibold text-gray-400 hover:text-white"
+            title="Search every panel and action (Cmd/Ctrl+K)"
+          >
+            <Search size={13} />
+            {!isMobile && <span className="hidden md:inline">Search</span>}
+            {!isMobile && (
+              <kbd className="hidden rounded border border-gray-700 px-1 text-[9px] text-gray-500 md:inline">
+                ⌘K
+              </kbd>
+            )}
+          </button>
           {/* Recording quality selector */}
           {!appState.isRecording && (
             <select

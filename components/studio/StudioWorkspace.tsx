@@ -1,7 +1,10 @@
 import { useState, type FC } from 'react';
 import type { StudioWorkspaceProps } from './studioTypes';
 import AITalentPanel, { type AITalentRole } from './AITalentPanel';
-import CollapsibleSection from './CollapsibleSection';
+import CollapsibleSection, { requestOpenSection } from './CollapsibleSection';
+import CommandPalette, { type PaletteAction } from './CommandPalette';
+import GetOnAirStrip from './GetOnAirStrip';
+import { useStudioMode } from './studioMode';
 import AudioMixer from '../AudioMixer';
 import BackgroundSelector from '../BackgroundSelector';
 import EvidenceMarkerPanel from '../EvidenceMarkerPanel';
@@ -21,7 +24,8 @@ import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor,
 export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
   // Which AI role's detail is open in the consolidated talent panel.
   const [talentRole, setTalentRole] = useState<AITalentRole>('cohost');
-  const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarProviderStatus, avatarProviderName, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
+  const { setMode, isAdvanced, toggleMode } = useStudioMode();
+  const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, destinations, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarProviderStatus, avatarProviderName, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
   return (
     <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
       {!isMobile && (
@@ -82,7 +86,13 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
             />
 
             {/* Stage: what is on screen */}
-            <CollapsibleSection title="Stage" icon={<Layers size={13} />} defaultOpen>
+            <CollapsibleSection
+              id="section-stage"
+              title="Stage"
+              hint="What viewers see right now"
+              icon={<Layers size={13} />}
+              defaultOpen
+            >
               <SceneSelector
                 scenes={sceneLibrary.scenes}
                 activeSceneId={activeScene?.id || null}
@@ -114,7 +124,13 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
             </CollapsibleSection>
 
             {/* Newsroom: evidence, law, journalism, rundown */}
-            <CollapsibleSection title="Newsroom" icon={<Bookmark size={13} />}>
+            <CollapsibleSection
+              id="section-newsroom"
+              title="Newsroom"
+              hint="Evidence, legal and rundown tools"
+              icon={<Bookmark size={13} />}
+              advancedOnly
+            >
               <EvidenceMarkerPanel
                 markers={evidenceMarkers.markers}
                 quickLabels={evidenceMarkers.quickMarkerLabels}
@@ -146,7 +162,12 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
             </CollapsibleSection>
 
             {/* Audience & air: chat screamers, scheduling */}
-            <CollapsibleSection title="Audience & air" icon={<Users size={13} />}>
+            <CollapsibleSection
+              id="section-audience"
+              title="Audience & air"
+              hint="Where the show goes"
+              icon={<Users size={13} />}
+            >
               <ScreamQueuePanel
                 queue={screamQueue.items}
                 activeAlertId={screamQueue.activeAlert?.id ?? null}
@@ -167,11 +188,29 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
 
       <div className="flex-1 flex flex-col p-4 gap-4 overflow-y-auto">
         {/* Resource health bar — shows device status on all devices */}
-        <ResourceHealthBar snapshot={resourceGuard} compact={isMobile} />
+        <ResourceHealthBar snapshot={resourceGuard} compact={isMobile || !isAdvanced} />
+
+        <GetOnAirStrip
+          hasSource={Boolean(cameraStream || screenStream || activeImageUrl || activeVideoUrl)}
+          hasDestination={destinations.length > 0}
+          isLive={appState.isStreaming}
+          onGoLive={() => {
+            void handleBroadcast();
+          }}
+        />
 
         {stage}
 
-        {/* Phase 3, item 14 — professional production tools */}
+        {/* Professional production tools. Open for experts, and a one-line
+            disclosure for everyone else: this is the densest surface in the
+            studio, but captions, recording and the replay buffer live here and
+            must stay findable rather than being walled off. */}
+        <CollapsibleSection
+          title="Pro tools"
+          hint="Captions, recording, chroma key, replay buffer, soundboard"
+          icon={<Zap size={13} />}
+          defaultOpen={isAdvanced}
+        >
         <ProToolsPanel
           roomId={guestRoomId}
           sessionToken={sessionToken}
@@ -224,6 +263,7 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
             layout,
           }}
         />
+        </CollapsibleSection>
 
         {/* Video transport bar — seek, play/pause, volume for static video */}
         {activeVideoUrl && (
@@ -579,6 +619,69 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
           </div>
         )}
       </div>
+
+      {/* Cmd/Ctrl+K: every panel and the actions an expert reaches for,
+          without putting them back on screen. */}
+      <CommandPalette
+        actions={[
+          {
+            id: 'air-toggle',
+            label: appState.isStreaming ? 'End broadcast' : 'Go live',
+            group: 'Air',
+            keywords: 'start stop stream broadcast on air',
+            run: () => {
+              void handleBroadcast();
+            },
+          },
+          {
+            id: 'mic',
+            label: isMicMuted ? 'Unmute microphone' : 'Mute microphone',
+            group: 'Audio',
+            keywords: 'mute mic microphone',
+            run: () => setIsMicMuted((muted) => !muted),
+          },
+          {
+            id: 'captions',
+            label: captionsOn ? 'Turn captions off' : 'Turn captions on',
+            group: 'Stage',
+            keywords: 'captions subtitles accessibility',
+            run: () => {
+              toggleCaptions();
+            },
+          },
+          {
+            id: 'ai-enable-all',
+            label: 'Enable every AI staff capability',
+            group: 'AI staff',
+            keywords: 'cohost co-host producer anchor auto',
+            run: () => aiProducer.enableAllCapabilities(),
+          },
+          {
+            id: 'director',
+            label: director.enabled ? 'Leave Director mode' : 'Enter Director mode',
+            group: 'Stage',
+            keywords: 'director fullscreen',
+            run: () => director.setEnabled(!director.enabled),
+          },
+          {
+            id: 'newsroom',
+            label: 'Open Newsroom (switches to Advanced)',
+            group: 'Panels',
+            keywords: 'evidence markers legal journalism rundown script',
+            run: () => {
+              setMode('advanced');
+              requestOpenSection('section-newsroom');
+            },
+          },
+          {
+            id: 'mode',
+            label: isAdvanced ? 'Switch to Simple mode' : 'Switch to Advanced mode',
+            group: 'View',
+            keywords: 'simple advanced beginner expert layout',
+            run: toggleMode,
+          },
+        ] as PaletteAction[]}
+      />
     </div>
   );
 };
