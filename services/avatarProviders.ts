@@ -264,18 +264,11 @@ export class AnamAvatarProvider implements AvatarProvider {
           'Sign in, or run avatars on the mock feed.',
       );
     }
-<<<<<<< Updated upstream
-
-    let payload: AnamSessionResponse;
-    try {
-      payload = this.sessionEndpoint
-        ? await this.mintFromCustomEndpoint(personaId, options)
-        : await requestAnamSession(this.authToken, personaId);
-=======
     const token = getCurrentSessionToken();
-    const endpoint = this.sessionEndpoint.startsWith('/')
-      ? buildApiUrl(this.sessionEndpoint)
-      : this.sessionEndpoint;
+    const configuredEndpoint = this.sessionEndpoint ?? '/api/avatar/anam/session';
+    const endpoint = configuredEndpoint.startsWith('/')
+      ? buildApiUrl(configuredEndpoint)
+      : configuredEndpoint;
     let res: Response;
     try {
       res = await this.fetchImpl(endpoint, {
@@ -288,7 +281,6 @@ export class AnamAvatarProvider implements AvatarProvider {
         body: JSON.stringify({ personaId }),
         signal: AbortSignal.timeout(15_000),
       });
->>>>>>> Stashed changes
     } catch (err) {
       const message = err instanceof Error ? err.message : 'network error';
       // The concurrent-session limit is a recoverable "close an anchor"
@@ -297,28 +289,6 @@ export class AnamAvatarProvider implements AvatarProvider {
       throw new AvatarProviderError(this.id, code, `Anam session minting failed: ${message}`);
     }
 
-    if (!payload?.sessionToken) {
-      throw new AvatarProviderError(
-        this.id,
-        'connect-failed',
-        'Anam returned no session token.',
-      );
-    }
-<<<<<<< Updated upstream
-
-    return {
-      provider: this.id,
-      personaId,
-      sessionToken: payload.sessionToken,
-      roomUrl: payload.signalingUrl || payload.roomUrl,
-      // Media attach (Anam WebRTC client) is owed work; a minted session
-      // is real but has no MediaStream yet.
-      stream: null,
-      hasMedia: false,
-      status: 'degraded',
-      connectedAt: nowIso(),
-    };
-=======
     if (!res.ok) {
       throw new AvatarProviderError(
         this.id,
@@ -374,7 +344,6 @@ export class AnamAvatarProvider implements AvatarProvider {
     } finally {
       clearTimeout(timeout);
     }
->>>>>>> Stashed changes
   }
 
   private async mintFromCustomEndpoint(
@@ -412,18 +381,12 @@ export class AnamAvatarProvider implements AvatarProvider {
     void client?.stopStreaming().catch(() => {});
   }
 
-<<<<<<< Updated upstream
-  async speak(_session: AvatarSession, _text: string): Promise<void> {
-    // Speaking goes through the Anam session's own WebRTC channel once
-    // media is attached; the teleprompter remains the script of record.
-=======
   async speak(session: AvatarSession, text: string): Promise<void> {
     const client = this.clients.get(session);
     if (!client || session.status !== 'connected') {
       throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sending a script.');
     }
     await client.talk(text);
->>>>>>> Stashed changes
   }
 }
 

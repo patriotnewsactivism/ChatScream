@@ -35,24 +35,8 @@ import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useJournalismWorkspace } from './hooks/useJournalismWorkspace';
 import { useAIProducer } from './hooks/useAIProducer';
-<<<<<<< Updated upstream
-import {
-  MockAvatarProvider,
-  createAvatarProvider,
-  type AvatarProvider,
-  type AvatarSession,
-} from './services/avatarProviders';
-import {
-  STUDIO_PERSONAS,
-  defaultAvatarAudio,
-  sendAvatarScript,
-  type VirtualStudioLayoutId,
-} from './services/avatarSources';
-import type { ActiveAvatar } from './components/AvatarStudioPanel';
-=======
 import { useStudioAnchors } from './hooks/useStudioAnchors';
 import { buildAnchorProgram, type VirtualStudioLayoutId } from './services/avatarSources';
->>>>>>> Stashed changes
 import { useScenes } from './hooks/useScenes';
 import { useGuestStage } from './hooks/useGuestStage';
 import { offStageGuestIds } from './services/stageLayouts';
@@ -421,40 +405,6 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-<<<<<<< Updated upstream
-  // virtual anchors (item 23): avatar sources in the studio.
-  //
-  // Anam is the avatar provider of record: the API key lives on this app's
-  // server, the studio asks /api/avatar/anam/session for a short-lived
-  // session token and never sees a credential. With no session token the
-  // provider reports not-configured and avatars fall back to the mock feed
-  // — an unconfigured provider is a notice, not an error.
-  const [activeAvatars, setActiveAvatars] = useState<ActiveAvatar[]>([]);
-  const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('duo');
-  const [avatarScriptText, setAvatarScriptText] = useState('');
-  const [avatarInterviewMode, setAvatarInterviewMode] = useState(false);
-  const [avatarStreams, setAvatarStreams] = useState<AvatarVideoInput[]>([]);
-  const avatarProviderRef = useRef<AvatarProvider>(new MockAvatarProvider());
-  const avatarSessionsRef = useRef(new Map<string, AvatarSession>());
-  const [avatarProviderName, setAvatarProviderName] = useState('Mock Avatar (no provider)');
-  const [avatarProviderStatus, setAvatarProviderStatus] = useState<
-    'configured' | 'not-configured' | 'mock'
-  >('mock');
-
-  // Swap in the Anam provider as soon as there is a session to mint with.
-  useEffect(() => {
-    const provider = createAvatarProvider('anam', { authToken: sessionToken ?? undefined });
-    if (provider.isConfigured()) {
-      avatarProviderRef.current = provider;
-      setAvatarProviderName(provider.displayName);
-      setAvatarProviderStatus('configured');
-    } else {
-      avatarProviderRef.current = new MockAvatarProvider();
-      setAvatarProviderName('Mock Avatar (no provider)');
-      setAvatarProviderStatus('mock');
-    }
-  }, [sessionToken]);
-=======
   const anchors = useStudioAnchors(sessionToken);
   const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
   const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
@@ -462,7 +412,6 @@ const App: FC = () => {
   const [avatarScriptText, setAvatarScriptText] = useState('');
   const avatarInterviewMode = avatarLayout === 'interview';
   const setAvatarInterviewMode = (enabled: boolean) => setAvatarLayout(enabled ? 'interview' : 'corner');
->>>>>>> Stashed changes
 
   // guest cameras
   const [guestRoomId] = useState(() => generateRoomId());
@@ -2130,16 +2079,12 @@ const App: FC = () => {
     streamTranscript,
     navigate,
     aiProducer,
-<<<<<<< Updated upstream
-    avatarPersonas: STUDIO_PERSONAS,
-    avatarProviderStatus,
-    avatarProviderName,
-=======
     avatarPersonas: anchors.personas,
     avatarLoading: anchors.loading,
     avatarError: anchors.error,
     programScene,
->>>>>>> Stashed changes
+    avatarProviderStatus: anchors.personas.length ? 'configured' : 'not-configured',
+    avatarProviderName: 'Anam',
     activeAvatars: activeAvatars.map((a) => ({
       ...a,
       level: avatarLevels[`avatar:${a.persona.id}`],
