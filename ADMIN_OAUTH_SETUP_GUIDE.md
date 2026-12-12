@@ -25,15 +25,19 @@ configuration. Keep client secrets in that server environment.
 
 ## Facebook Pages
 
-1. In the Meta app dashboard, set up Facebook Login for the streaming app.
-   Register `https://www.chatscream.live/oauth/callback` in **Valid OAuth
-   Redirect URIs**.
-2. Enable the Page permissions `pages_show_list`, `pages_read_engagement`
-   and `pages_manage_posts`. During development, test with an app-role
-   account that can create content on an eligible Page. Obtain the appropriate
-   Advanced Access for people outside the app team.
+1. In the Meta app dashboard, open the app whose ID matches `FACEBOOK_APP_ID`
+   on Hermes. Open **Use cases → Manage everything on your Page → Customize**.
+   If the use case is available under **Add use cases**, add it first.
+2. In **Permissions and features**, add `pages_show_list`,
+   `pages_read_engagement`, and `pages_manage_posts`. Meta's **Invalid Scopes**
+   message can appear when the app's use case lacks these permissions, even
+   though they're valid Graph API permissions. Test with a Meta app admin,
+   developer, or tester who can create content on the Page. Obtain the
+   appropriate Advanced Access for users outside the app team.
    [Meta App Review](https://developers.facebook.com/docs/development/release/tech-providers/)
-3. Set `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET` on Hermes. In Studio,
+3. In the Facebook Login settings, register
+   `https://www.chatscream.live/oauth/callback` under **Valid OAuth Redirect URIs**.
+4. Set `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET` on Hermes. In Studio,
    select **Destinations → Connect Facebook**, grant Page access, and pick
    the Page. That selection saves the destination. **Go Live** creates the
    published Live Video and requests its RTMPS URL. Use a test Page for the

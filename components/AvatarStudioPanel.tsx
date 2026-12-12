@@ -53,6 +53,13 @@ export interface AvatarStudioPanelProps {
   loading?: boolean;
   error?: string;
   programAvatarIds?: string[];
+  conversation?: {
+    micAnchorId: string | null;
+    micStarting: boolean;
+    toggleMicrophone: (personaId: string) => void;
+    chatAnchorId: string | null;
+    toggleChat: (personaId: string) => void;
+  };
   /** Current virtual-studio layout. */
   layout: VirtualStudioLayoutId;
   onLayoutChange: (layout: VirtualStudioLayoutId) => void;
@@ -87,6 +94,7 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
     loading,
     error,
     programAvatarIds,
+    conversation,
     layout,
     onLayoutChange,
     onSelectAvatar,
@@ -107,6 +115,8 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
   const [cuedPersonaId, setCuedPersonaId] = useState<string | null>(null);
   const speaking = activeAvatars.find((a) => a.speaking);
   const cued = activeAvatars.find((a) => a.persona.id === cuedPersonaId) ?? speaking ?? activeAvatars[0] ?? null;
+  const micOn = Boolean(cued && conversation?.micAnchorId === cued.persona.id);
+  const chatOn = Boolean(cued && conversation?.chatAnchorId === cued.persona.id);
 
   const handleSelect = (persona: AvatarPersona) => {
     setCuedPersonaId(persona.id);
@@ -254,6 +264,31 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {conversation && cued?.connected && (
+        <div className="space-y-2 rounded-lg border border-gray-700 px-3 py-2">
+          <h3 className="text-sm font-medium text-white">Talk with {cued.persona.name}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={micOn}
+              onClick={() => conversation.toggleMicrophone(cued.persona.id)}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${micOn ? 'bg-brand-600 text-white' : 'bg-gray-700 text-gray-100'}`}
+            >
+              {micOn ? conversation.micStarting ? 'Cancel opening mic' : 'Turn anchor mic off' : 'Turn anchor mic on'}
+            </button>
+            <button
+              type="button"
+              aria-pressed={chatOn}
+              onClick={() => conversation.toggleChat(cued.persona.id)}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${chatOn ? 'bg-brand-600 text-white' : 'bg-gray-700 text-gray-100'}`}
+            >
+              {chatOn ? 'Stop sharing live chat' : 'Share live chat'}
+            </button>
+          </div>
+          <p className="text-xs text-gray-400">These controls send your mic audio and visible viewer comments to Anam. Ask aloud about the chat when you want the anchor to discuss it.</p>
         </div>
       )}
 

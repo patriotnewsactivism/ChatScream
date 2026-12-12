@@ -53,7 +53,7 @@ import type { JournalismWorkspaceState } from '../../hooks/useJournalismWorkspac
 import type { StreamTranscriptResult } from '../../hooks/useStreamTranscript';
 import type { NavigateFunction } from 'react-router-dom';
 import type { UseAIProducerResult } from '../../hooks/useAIProducer';
-import type { ActiveAvatar } from '../AvatarStudioPanel';
+import type { ActiveAvatar, AvatarStudioPanelProps } from '../AvatarStudioPanel';
 import type { VirtualStudioLayoutId } from '../../services/avatarSources';
 import type { AvatarVideoInput } from '../CanvasCompositor';
 import type { AvatarAudioConfig, AvatarPersona } from '../../types';
@@ -241,6 +241,7 @@ export interface StudioShellProps {
   avatarPersonas: readonly AvatarPersona[];
   avatarLoading: boolean;
   avatarError: string;
+  anchorConversation: NonNullable<AvatarStudioPanelProps['conversation']>;
   programScene: Scene | null;
   activeAvatars: ActiveAvatar[];
   /** Provider state the anchor picker reports: Anam when configured. */

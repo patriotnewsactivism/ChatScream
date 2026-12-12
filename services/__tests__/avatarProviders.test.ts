@@ -12,6 +12,7 @@ const sdk = vi.hoisted(() => ({
   talk: vi.fn().mockResolvedValue(undefined),
   stopStreaming: vi.fn().mockResolvedValue(undefined),
   addListener: vi.fn(),
+  addContext: vi.fn(),
 }));
 
 vi.mock('@anam-ai/js-sdk', () => ({
@@ -108,7 +109,9 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
         authToken: 'studio-session',
         fetchImpl: fetchImpl as unknown as typeof fetch,
       });
-      const session = await provider.connect('marcus-cole');
+      const inputAudioStream = new MediaStream();
+      const session = await provider.connect('marcus-cole', { inputAudioStream });
+      expect(sdk.stream).toHaveBeenCalledWith(inputAudioStream);
       expect(session.stream?.getTracks()).toEqual([video, audio]);
       expect(session.status).toBe('connected');
       expect(fetchImpl).toHaveBeenCalledWith(
@@ -117,6 +120,8 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
       );
       await provider.speak(session, 'Welcome back.');
       expect(sdk.talk).toHaveBeenCalledWith('Welcome back.');
+      provider.shareChatContext(session, 'A viewer asked a question.');
+      expect(sdk.addContext).toHaveBeenCalledWith('A viewer asked a question.');
       provider.disconnect(session);
       expect(video.stop).toHaveBeenCalledOnce();
       expect(audio.stop).toHaveBeenCalledOnce();

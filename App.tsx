@@ -405,7 +405,7 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-  const anchors = useStudioAnchors(sessionToken);
+  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages);
   const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
   const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
   const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('corner');
@@ -2084,6 +2084,7 @@ const App: FC = () => {
     avatarProviderName: 'Anam',
     avatarLoading: anchors.loading,
     avatarError: anchors.error,
+    anchorConversation: anchors,
     programScene,
     activeAvatars: activeAvatars.map((a) => ({
       ...a,

@@ -47,7 +47,34 @@ export interface AvatarConnectOptions {
   roomName?: string;
   /** Provider-side avatar id override for this connect. */
   avatarId?: string;
+  inputAudioStream?: MediaStream;
   onDisconnect?: () => void;
+}
+
+/** Keep the Anam input track stable when the host shares or unshares their mic. */
+export function createAnchorAudioInput() {
+  const context = new AudioContext();
+  const destination = context.createMediaStreamDestination();
+  let input: MediaStreamAudioSourceNode | undefined;
+
+  const setSource = (stream?: MediaStream) => {
+    input?.disconnect();
+    input = stream ? context.createMediaStreamSource(stream) : undefined;
+    input?.connect(destination);
+  };
+
+  // Called from the add-anchor gesture, before the network request begins.
+  void context.resume().catch(() => {});
+  return {
+    stream: destination.stream,
+    setSource,
+    resume: () => context.resume(),
+    close: () => {
+      setSource();
+      destination.stream.getTracks().forEach((track) => track.stop());
+      void context.close().catch(() => {});
+    },
+  };
 }
 
 export interface AvatarProvider {
@@ -243,7 +270,7 @@ export class AnamAvatarProvider implements AvatarProvider {
     }
 
     const { createClient, AnamEvent } = await import('@anam-ai/js-sdk');
-    const client = createClient(payload.sessionToken, { disableInputAudio: true });
+    const client = createClient(payload.sessionToken, { disableInputAudio: !options?.inputAudioStream });
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let connectedSession: AvatarSession | undefined;
     try {
@@ -258,7 +285,7 @@ export class AnamAvatarProvider implements AvatarProvider {
         });
         timeout = setTimeout(() => reject(new Error('Timed out waiting for anchor video and audio.')), 25_000);
       });
-      const streams = await Promise.race([client.stream(), disconnected]);
+      const streams = await Promise.race([client.stream(options?.inputAudioStream), disconnected]);
       const stream = new MediaStream([...new Set(streams.flatMap((feed) => feed.getTracks()))]);
       if (!stream.getVideoTracks().length || !stream.getAudioTracks().length) {
         throw new Error('Anam did not provide both video and audio.');
@@ -319,6 +346,14 @@ export class AnamAvatarProvider implements AvatarProvider {
       throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sending a script.');
     }
     await client.talk(text);
+  }
+
+  shareChatContext(session: AvatarSession, context: string): void {
+    const client = this.clients.get(session);
+    if (!client || session.status !== 'connected') {
+      throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sharing chat.');
+    }
+    client.addContext(context);
   }
 }
 

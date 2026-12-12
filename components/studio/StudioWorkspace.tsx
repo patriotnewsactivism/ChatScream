@@ -22,6 +22,7 @@ import VideoTransportBar from '../VideoTransportBar';
 import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor, Pause, Scissors, SplitSquareVertical, Subtitles, Users, Video, VideoOff, Zap } from 'lucide-react';
 
 export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
+  const { anchorConversation } = props;
   // Which AI role's detail is open in the consolidated talent panel.
   const [talentRole, setTalentRole] = useState<AITalentRole>('anchor');
   const [talentOpen, setTalentOpen] = useState(false);
@@ -160,6 +161,10 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
           >
           <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-gray-100">
             AI talent {activeAvatars.some((avatar) => avatar.connected) && <span className="ml-2 text-xs text-sky-300">Connected</span>}
+            {anchorConversation.micAnchorId && !anchorConversation.micStarting && (
+              <span className="ml-2 text-xs text-orange-300">Anchor mic on</span>
+            )}
+            {anchorConversation.chatAnchorId && <span className="ml-2 text-xs text-sky-300">Sharing chat</span>}
           </summary>
           <AITalentPanel
             activeRole={talentRole}
@@ -198,6 +203,7 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
               providerName: avatarProviderName,
               loading: avatarLoading,
               error: avatarError,
+              conversation: anchorConversation,
               programAvatarIds: programScene?.sources.flatMap((source) =>
                 source.type === 'avatar' && source.isVisible && source.deviceId
                   ? [source.deviceId.slice('avatar:'.length)] : [],
