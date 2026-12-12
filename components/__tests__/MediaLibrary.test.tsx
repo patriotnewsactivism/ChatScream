@@ -105,6 +105,51 @@ describe('MediaLibrary — permanent media library (item 10)', () => {
     expect(await screen.findByText(/Interviews \(0\)/)).toBeInTheDocument();
   });
 
+  it('keeps the picked file reference alive until the import finishes', async () => {
+    // Resetting a file input releases the picked file's backing reference on
+    // Chromium/Android; reading it afterwards throws NotReadableError. The
+    // input must therefore stay untouched until onUpload has finished.
+    let finishUpload: () => void = () => {};
+    const onUpload = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        }),
+    );
+    const { container } = render(
+      <MediaLibrary
+        assets={emptyAssets}
+        activeAssets={activeAssets}
+        onUpload={onUpload}
+        onDelete={vi.fn()}
+        onToggleAsset={vi.fn()}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    const clears: string[] = [];
+    let uploadDone = false;
+    Object.defineProperty(input, 'value', {
+      configurable: true,
+      get: () => '',
+      set: (value: string) => {
+        if (value === '') clears.push(uploadDone ? 'after-import' : 'before-import');
+      },
+    });
+
+    const file = new File(['bytes'], 'clip.mp4', { type: 'video/mp4' });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(onUpload).toHaveBeenCalledTimes(1));
+    // Still importing: the input must not have been reset yet.
+    expect(clears).toEqual([]);
+
+    uploadDone = true;
+    finishUpload();
+    await waitFor(() => expect(clears).toEqual(['after-import']));
+  });
+
   it('switching tabs changes the empty state copy', async () => {
     renderLibrary();
     fireEvent.click(screen.getByText('MUSIC'));

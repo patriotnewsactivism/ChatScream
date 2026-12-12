@@ -8,8 +8,8 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
   const { appState, branding, broadcastHealth, destinations, director, formatTime, handleBroadcast, handleRejoinBroadcast, isBroadcastStarting, isMobile, localRecording, logout, recordingQuality, resumeSessionId, setActiveTab, setRecordingQuality, setShowSettingsMenu, showSettingsMenu, streamQuality, toggleRecording, user } = props;
   const { mode, setMode } = useStudioMode();
   return (
-      <header className="flex items-center justify-between px-4 py-2 bg-dark-900 border-b border-gray-800 shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 bg-dark-900 sm:px-4 border-b border-gray-800 shrink-0">
+        <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 bg-brand-500 rounded-lg flex items-center justify-center font-black text-lg italic">
               S
@@ -31,7 +31,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
               )}
               {appState.isStreaming && (
                 <div
-                  className="text-[10px] font-bold text-gray-300 uppercase tracking-tight"
+                  className="hidden text-[10px] font-bold text-gray-300 uppercase tracking-tight sm:block"
                   title={
                     streamQuality.lastChange
                       ? `Last quality change: ${streamQuality.lastChange.reason}`
@@ -109,7 +109,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           {/* How much of the studio is on screen. Beginners get the path to
               air; experts flip one switch (or hit Cmd+K) and nothing is lost. */}
           <div
@@ -141,7 +141,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
-            className="flex items-center gap-1.5 rounded-lg border border-gray-700 bg-dark-800 px-2 py-1.5 text-[11px] font-semibold text-gray-400 hover:text-white"
+            className="hidden items-center gap-1.5 rounded-lg border border-gray-700 bg-dark-800 px-2 py-1.5 text-[11px] font-semibold text-gray-400 hover:text-white sm:flex"
             title="Search every panel and action (Cmd/Ctrl+K)"
           >
             <Search size={13} />
@@ -157,7 +157,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
             <select
               value={recordingQuality}
               onChange={(e) => setRecordingQuality(e.target.value as typeof recordingQuality)}
-              className="text-xs bg-dark-800 border border-gray-700 rounded-lg px-1.5 py-1 text-gray-300 focus:outline-none focus:border-brand-500"
+              className="w-[58px] shrink-0 rounded-lg border border-gray-700 bg-dark-800 px-1 py-1 text-[11px] text-gray-300 focus:border-brand-500 focus:outline-none sm:w-auto sm:px-1.5 sm:text-xs"
               title="Recording quality"
             >
               <option value="auto">Auto</option>
@@ -202,7 +202,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
           <button
             onClick={handleBroadcast}
             disabled={isBroadcastStarting}
-            className={`px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 text-sm transition-all disabled:opacity-50 ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
+            className={`shrink-0 px-3 py-2 rounded-lg font-bold flex items-center gap-1.5 text-xs transition-all disabled:opacity-50 sm:px-4 sm:text-sm ${appState.isStreaming ? 'bg-red-600' : 'bg-brand-500 hover:bg-brand-600'}`}
             title="Go Live / Stop (Space)"
           >
             {appState.isStreaming ? (

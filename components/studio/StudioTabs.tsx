@@ -60,40 +60,55 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
           {activeTab === 'studio' && studioContent}
 
           {activeTab === 'media' && (
-            <div className={`flex flex-1 overflow-hidden p-4 gap-4 ${isMobile ? 'flex-col' : ''}`}>
-              <div className={`space-y-3 ${isMobile ? 'w-full' : 'w-80'}`}>
-                {mediaError && (
-                  <div
-                    className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200"
-                    role="alert"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <p>{mediaError}</p>
-                      <button
-                        type="button"
-                        onClick={() => setMediaError(null)}
-                        className="text-red-200 hover:text-white"
-                        aria-label="Dismiss media error"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+              {/* Library errors sit above both panes so they are never buried
+                  under the list on a phone. */}
+              {mediaError && (
+                <div
+                  className="m-3 mb-0 shrink-0 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200"
+                  role="alert"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="min-w-0 break-words">{mediaError}</p>
+                    <button
+                      type="button"
+                      onClick={() => setMediaError(null)}
+                      className="shrink-0 text-red-200 hover:text-white"
+                      aria-label="Dismiss media error"
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
-                )}
-                <MediaBin
-                  assets={assets}
-                  activeAssets={{
-                    image: activeImageId,
-                    video: activeVideoId,
-                    audio: activeAudioId,
-                  }}
-                  onUpload={handleMediaUpload}
-                  onDelete={handleMediaDelete}
-                  onToggleAsset={handleToggleMedia}
-                  onTabChange={setMediaTab}
-                />
-              </div>
-              <div className="flex-1 min-w-0">
+                </div>
+              )}
+              <div
+                className={`flex flex-1 min-h-0 overflow-hidden p-4 ${isMobile ? 'flex-col gap-3' : 'gap-4'}`}
+              >
+                <div
+                  className={
+                    isMobile
+                      ? 'order-2 w-full flex-1 min-h-0'
+                      : 'w-80 shrink-0'
+                  }
+                >
+                  <MediaBin
+                    assets={assets}
+                    activeAssets={{
+                      image: activeImageId,
+                      video: activeVideoId,
+                      audio: activeAudioId,
+                    }}
+                    onUpload={handleMediaUpload}
+                    onDelete={handleMediaDelete}
+                    onToggleAsset={handleToggleMedia}
+                    onTabChange={setMediaTab}
+                  />
+                </div>
+                <div
+                  className={
+                    isMobile ? 'order-1 h-48 w-full shrink-0' : 'flex-1 min-w-0'
+                  }
+                >
                 {mediaTab === 'audio' ? (
                   <MusicPlayer
                     playlist={assets.filter((a) => a.type === 'audio')}
@@ -114,6 +129,7 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
                     onVolumeChange={mediaTab === 'video' ? setVideoVolume : undefined}
                   />
                 )}
+                </div>
               </div>
             </div>
           )}

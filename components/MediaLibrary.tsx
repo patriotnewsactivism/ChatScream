@@ -25,7 +25,7 @@ interface MediaBinProps {
     video: string | null;
     audio: string | null;
   };
-  onUpload: (file: File, type: MediaType) => void;
+  onUpload: (file: File, type: MediaType) => void | Promise<void>;
   onDelete: (id: string) => void;
   onToggleAsset: (id: string, type: MediaType) => void;
   onTabChange?: (tab: MediaType) => void;
@@ -68,8 +68,12 @@ const MediaLibrary: React.FC<MediaBinProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
-  const [showFolders, setShowFolders] = useState(true);
-  const [showPlaylists, setShowPlaylists] = useState(true);
+  // On a phone the folder and playlist trees would eat the whole panel and
+  // leave a few pixels for the actual media. Start them collapsed there; one
+  // tap opens them, and desktop keeps them open.
+  const startsCompact = typeof window !== 'undefined' && window.innerWidth < 480;
+  const [showFolders, setShowFolders] = useState(!startsCompact);
+  const [showPlaylists, setShowPlaylists] = useState(!startsCompact);
   const [useProxy, setUseProxy] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [tagsDraft, setTagsDraft] = useState('');
@@ -189,10 +193,19 @@ const MediaLibrary: React.FC<MediaBinProps> = ({
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      void importFiles(Array.from(e.target.files));
-      e.target.value = '';
-    }
+    const input = e.currentTarget;
+    const files = Array.from(input.files ?? []);
+    if (files.length === 0) return;
+    // Do NOT clear the input yet. On Chromium (Android especially) resetting a
+    // file input releases the backing reference for the picked files, and any
+    // later read of them throws NotReadableError: "The requested file could not
+    // be read, typically due to permission problems that have occurred after a
+    // reference to a file was acquired." The import reads each file several
+    // times (hash, metadata, thumbnail, proxy, store), so the reference has to
+    // stay valid until it is done.
+    void importFiles(files).finally(() => {
+      input.value = '';
+    });
   };
 
   /** Import with a duplicate pre-check, so the same file is never stored twice. */
@@ -214,7 +227,11 @@ const MediaLibrary: React.FC<MediaBinProps> = ({
           continue;
         }
       }
-      onUpload(file, kind);
+      try {
+        await onUpload(file, kind);
+      } catch (err) {
+        console.warn('[MediaLibrary] upload failed:', err);
+      }
     }
     await refresh();
   };

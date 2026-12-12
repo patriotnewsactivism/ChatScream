@@ -161,3 +161,28 @@ describe('mediaLibrary — capability-gated features degrade gracefully', () => 
     expect(await generateThumbnail(new Blob(['v'], { type: 'video/mp4' }), 'video')).toBeNull();
   });
 });
+
+describe('mediaLibrary — unreadable picker files', () => {
+  it('explains a Chromium NotReadableError in words an operator can act on', async () => {
+    const original = Blob.prototype.arrayBuffer;
+    // @ts-expect-error — deliberate stub of the browser read path
+    Blob.prototype.arrayBuffer = () =>
+      Promise.reject(
+        new DOMException(
+          'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+          'NotReadableError',
+        ),
+      );
+    try {
+      const result = await importMediaFiles([
+        new File(['bytes'], 'picked.mp4', { type: 'video/mp4' }),
+      ]);
+      expect(result.imported).toHaveLength(0);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0].reason).toMatch(/couldn't be opened/i);
+      expect(result.failed[0].reason).not.toMatch(/reference to a file was acquired/i);
+    } finally {
+      Blob.prototype.arrayBuffer = original;
+    }
+  });
+});

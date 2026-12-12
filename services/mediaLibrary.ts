@@ -439,6 +439,59 @@ export const extractAudio = async (blob: Blob): Promise<Blob | null> => {
 
 // ── Import ───────────────────────────────────────────────────────────────────
 
+/**
+ * Read a picked file into memory exactly once.
+ *
+ * A `File` handed over by a file picker is not a plain byte array: on Android
+ * it can be backed by a `content://` URI that allows a single open, and the
+ * reference is released when the input is reset, when the picker activity is
+ * torn down, or after a few concurrent reads. Every later read then throws
+ * `NotReadableError` ("The requested file could not be read, typically due to
+ * permission problems that have occurred after a reference to a file was
+ * acquired"), which is what an operator sees as a dead end after picking a
+ * video. Copying the bytes once up front makes the rest of the import
+ * (hash, probe, thumbnail, proxy, store) read from memory, so it cannot fail
+ * on a stale reference.
+ */
+const materializeFile = async (file: File): Promise<Blob> => {
+  const type = file.type || 'application/octet-stream';
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const buffer = await blobToArrayBuffer(file);
+      return new Blob([buffer], { type });
+    } catch (err) {
+      lastError = err;
+      // A transient read failure is worth one more try before giving up.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+  }
+  throw lastError ?? new Error('Could not read the file');
+};
+
+const isUnreadableFileError = (err: unknown): boolean => {
+  const name = (err as { name?: unknown } | null)?.name;
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    name === 'NotReadableError' ||
+    name === 'NotFoundError' ||
+    /could not be read|could not be accessed|permission problems|not readable/i.test(message)
+  );
+};
+
+/** Turn a raw DOMException / storage error into something an operator can act on. */
+export const describeImportError = (err: unknown): string => {
+  if (isUnreadableFileError(err)) {
+    return "That file couldn't be opened. Pick it again from your device, and if it lives in cloud storage, download it to the device first.";
+  }
+  const message = err instanceof Error ? err.message : '';
+  if (/quota|storage/i.test(message)) {
+    return 'The device is out of local storage for media. Free up space and try again.';
+  }
+  if (message && !/^[A-Z][a-z]+Error/.test(message)) return message;
+  return 'That file could not be imported. Try picking it again.';
+};
+
 export interface ImportResult {
   /** Items newly saved to the library. */
   imported: LibraryItemMeta[];
@@ -476,7 +529,9 @@ export const importMediaFiles = async (
         result.failed.push({ name: file.name, reason: 'Unsupported file type' });
         continue;
       }
-      const hash = await hashBlob(file);
+      // One read, then everything works off memory (see materializeFile).
+      const source = await materializeFile(file);
+      const hash = await hashBlob(source);
       const existing = await findMediaByHash(hash);
       if (existing) {
         result.duplicates.push(existing);
@@ -484,12 +539,12 @@ export const importMediaFiles = async (
       }
       const id = newLibraryId();
       const [meta, thumbnail] = await Promise.all([
-        probeMediaMetadata(file, kind),
-        generateThumbnail(file, kind),
+        probeMediaMetadata(source, kind),
+        generateThumbnail(source, kind),
       ]);
       let proxy: Blob | null = null;
       if (kind === 'video' && options.proxy !== false) {
-        proxy = await generateProxy(file, { minSourceBytes: options.proxyMinBytes ?? 5_000_000 });
+        proxy = await generateProxy(source, { minSourceBytes: options.proxyMinBytes ?? 5_000_000 });
       }
       const fields: Partial<LibraryFields> = {
         folderId: options.folderId ?? null,
@@ -502,7 +557,7 @@ export const importMediaFiles = async (
         productions: options.productions ?? [],
         source: 'local',
       };
-      const ok = await saveLibraryMedia({ id, name: file.name, blob: file, proxy, fields });
+      const ok = await saveLibraryMedia({ id, name: file.name, blob: source, proxy, fields });
       if (!ok) {
         result.failed.push({ name: file.name, reason: 'Could not save to local storage' });
         continue;
@@ -510,10 +565,7 @@ export const importMediaFiles = async (
       const saved = (await listLibraryItems()).find((item) => item.id === id);
       if (saved) result.imported.push(saved);
     } catch (err) {
-      result.failed.push({
-        name: file.name,
-        reason: err instanceof Error ? err.message : 'Import failed',
-      });
+      result.failed.push({ name: file.name, reason: describeImportError(err) });
     }
   }
   return result;
