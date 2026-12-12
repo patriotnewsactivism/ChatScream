@@ -19,8 +19,7 @@ import {
   createCheckoutSession,
   createPortalSession,
   formatPrice,
-  getPurchasablePlans,
-  isPlanCheckoutReady,
+  getPublicPlans,
   type PricingPlan,
 } from '../services/stripe';
 import { buildApiUrl } from '../services/apiClient';
@@ -28,7 +27,8 @@ import { buildApiUrl } from '../services/apiClient';
 const PricingPage: React.FC = () => {
   const { user, userProfile, sessionToken } = useAuth();
   const navigate = useNavigate();
-  const [plans, setPlans] = useState<PricingPlan[]>(() => getPurchasablePlans());
+  const referralCode = new URLSearchParams(window.location.search).get('ref') || undefined;
+  const [plans] = useState<PricingPlan[]>(() => getPublicPlans());
   const [checkoutPrices, setCheckoutPrices] = useState<Record<string, string | null>>({});
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -46,31 +46,29 @@ const PricingPage: React.FC = () => {
     let cancelled = false;
     fetch(buildApiUrl('/api/billing/plans'))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('plans fetch failed'))))
-      .then((data: { plans?: Array<{ id: string; checkoutReady: boolean; stripePriceId?: string }> }) => {
+      .then((data: { plans?: Array<{ id: string; checkoutReady: boolean; stripePriceId?: string; priceCents: number }> }) => {
         if (cancelled || !Array.isArray(data.plans)) return;
         setCheckoutPrices(
-          Object.fromEntries(data.plans.map((p) => [p.id, p.checkoutReady ? p.stripePriceId || null : null])),
+          Object.fromEntries(data.plans.map((p) => [p.id, p.checkoutReady && p.priceCents === Math.round((plans.find((plan) => plan.id === p.id)?.price ?? -1) * 100) ? p.stripePriceId || null : null])),
         );
       })
       .catch(() => {
-        // Offline / old server: fall back to the local catalog's
-        // placeholder detection; checkout will refuse unconfigured
-        // prices with a clear error instead of failing obscurely.
+        // Do not offer checkout without a matching server price.
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [plans]);
 
-  const isReady = (plan: PricingPlan): boolean => {
-    if (plan.id in checkoutPrices) return Boolean(checkoutPrices[plan.id]);
-    return isPlanCheckoutReady(plan);
-  };
+  const isReady = (plan: PricingPlan): boolean => Boolean(checkoutPrices[plan.id]);
 
   const handleChoose = async (plan: PricingPlan) => {
+    if (plan.contactOnly) return;
     setError('');
     if (!user || !userProfile) {
-      navigate(`/signup?plan=${encodeURIComponent(plan.id)}`);
+      const query = new URLSearchParams({ plan: plan.id });
+      if (referralCode) query.set('ref', referralCode);
+      navigate(`/signup?${query}`);
       return;
     }
     setBusyPlanId(plan.id);
@@ -88,7 +86,7 @@ const PricingPage: React.FC = () => {
           userProfile.email,
           `${window.location.origin}/dashboard?checkout=success`,
           `${window.location.origin}/pricing`,
-          undefined,
+          referralCode,
           sessionToken,
         );
         window.location.href = url;
@@ -171,14 +169,14 @@ const PricingPage: React.FC = () => {
                   {plan.description}
                 </p>
                 <div className="mt-4 flex items-baseline gap-1">
-                  <span className="text-3xl font-black">{formatPrice(plan.price)}</span>
-                  <span className="text-sm text-gray-500">/{plan.interval}</span>
+                  <span className="text-3xl font-black">{plan.contactOnly ? 'Custom pricing' : formatPrice(plan.price)}</span>
+                  {!plan.contactOnly && <span className="text-sm text-gray-500">/{plan.interval}</span>}
                 </div>
-                <p className="mt-2 text-xs text-gray-500">
+                {!plan.contactOnly && <p className="mt-2 text-xs text-gray-500">
                   {plan.limits.cloudStreamHours > 0
                     ? `${plan.limits.cloudStreamHours} included cloud hours / month · ${plan.limits.storage} GB DVR storage`
                     : `${plan.limits.storage} GB DVR storage · local streaming unlimited`}
-                </p>
+                </p>}
                 <ul className="mt-6 space-y-2.5 flex-1">
                   {plan.features.map((f) => (
                     <li key={f} className="flex gap-2 text-sm text-gray-300">
@@ -187,9 +185,13 @@ const PricingPage: React.FC = () => {
                     </li>
                   ))}
                 </ul>
-                <button
+                {plan.contactOnly ? (
+                  <Link to="/contact" className="mt-6 rounded-xl border border-gray-700 px-4 py-2.5 text-center text-sm font-bold hover:border-gray-500">
+                    Contact us
+                  </Link>
+                ) : <button
                   type="button"
-                  disabled={isCurrent || busy || (!ready && !!user && plan.id !== currentPlanId)}
+                  disabled={isCurrent || busy || (!ready && plan.id !== currentPlanId)}
                   onClick={() => handleChoose(plan)}
                   className={`mt-6 px-4 py-2.5 rounded-xl font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                     featured
@@ -198,10 +200,10 @@ const PricingPage: React.FC = () => {
                   }`}
                 >
                   {busy ? 'Starting checkout…' : isCurrent ? 'Current plan' : buttonLabel(plan)}
-                </button>
-                {user && !ready && plan.id !== currentPlanId && (
+                </button>}
+                {!plan.contactOnly && !ready && plan.id !== currentPlanId && (
                   <p className="mt-2 text-center text-xs text-gray-500">
-                    Not on sale yet — Stripe price not configured.
+                    Checkout coming soon.
                   </p>
                 )}
               </div>

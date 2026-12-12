@@ -4,6 +4,7 @@ import {
   PLAN_TIERS,
   getPlan,
   getPurchasablePlans,
+  getPublicPlans,
   getLegacyPlans,
   getPlanLimits,
   normalizePlanId,
@@ -18,7 +19,7 @@ import {
 } from '../../shared/planCatalog.js';
 
 describe('plan catalog tiers', () => {
-  it('lists Free and five paid tiers in ascending price order', () => {
+  it('lists Free and four self-serve paid tiers in ascending price order', () => {
     const purchasable = getPurchasablePlans();
     expect(purchasable.map((t) => t.id)).toEqual([
       'free',
@@ -26,10 +27,15 @@ describe('plan catalog tiers', () => {
       'creator',
       'broadcaster',
       'professional',
-      'enterprise-studio',
     ]);
-    expect(purchasable.map((t) => t.price)).toEqual([0, 5.99, 9.99, 14.99, 19.99, 59.99]);
-    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 599, 999, 1499, 1999, 5999]);
+    expect(purchasable.map((t) => t.price)).toEqual([0, 8, 20, 45, 80]);
+    expect(purchasable.map((t) => t.priceCents)).toEqual([0, 800, 2000, 4500, 8000]);
+  });
+
+  it('lists Enterprise last, as contact-only, without a self-serve price', () => {
+    expect(getPublicPlans().at(-1)).toMatchObject({ id: 'enterprise-studio', contactOnly: true, purchasable: false });
+    expect(resolvePriceId('enterprise-studio', { STRIPE_PRICE_ENTERPRISE_STUDIO: 'price_old' })).toBeNull();
+    expect(resolvePriceId('professional', { STRIPE_PRICE_PROFESSIONAL: 'price_old' })).toBeNull();
   });
 
   it('never promises unlimited cloud resources on any tier', () => {
@@ -171,7 +177,7 @@ describe('quotaSummary', () => {
 describe('price id resolution', () => {
   it('returns null when the price is not configured, placeholder on the client', () => {
     expect(resolvePriceId('professional', {})).toBeNull();
-    expect(resolvePriceId('professional', { STRIPE_PRICE_PROFESSIONAL: 'price_live_123' })).toBe(
+    expect(resolvePriceId('professional', { STRIPE_PRICE_PROFESSIONAL_8000: 'price_live_123' })).toBe(
       'price_live_123',
     );
     const placeholder = clientPriceId('professional', {});
@@ -181,7 +187,7 @@ describe('price id resolution', () => {
 
   it('finds the next tier and the cheapest tier allowing a feature', () => {
     expect(nextTierAbove('creator')?.id).toBe('broadcaster');
-    expect(nextTierAbove('broadcast')).toBeNull();
+    expect(nextTierAbove('broadcast')?.id).toBe('professional');
     expect(cheapestTierAllowing('cloudHours', 0)?.id).toBe('professional');
     expect(cheapestTierAllowing('destinations', 8)).toBeNull();
   });

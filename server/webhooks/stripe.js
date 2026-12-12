@@ -144,7 +144,7 @@ const getPlanFromPriceId = (priceId) => {
 
   };
   for (const tier of PLAN_TIERS) {
-    if ([tier.serverPriceIdEnv, tier.stripePriceIdEnv].some(
+    if ([tier.serverPriceIdEnv, tier.stripePriceIdEnv, ...(tier.previousPriceEnv || [])].some(
       (key) => key && process.env[key]?.trim() === priceId,
     )) return tier.id;
   }

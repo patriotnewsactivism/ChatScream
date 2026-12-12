@@ -41,7 +41,7 @@ const TEST_PLANS = [
     id: 'creator',
     name: 'Creator',
     description: 'For working creators',
-    price: 9.99,
+    price: 20,
     interval: 'month',
     features: ['Multistreaming', 'Custom branding'],
     limits: { destinations: 3, cloudStreamHours: 0, storage: 25 },
@@ -55,7 +55,7 @@ const TEST_PLANS = [
     id: 'professional',
     name: 'Professional',
     description: 'Remote cameras and rundowns',
-    price: 19.99,
+    price: 80,
     interval: 'month',
     features: ['Remote cameras', 'Production rundowns'],
     limits: { destinations: 5, cloudStreamHours: 8, storage: 100 },
@@ -75,6 +75,7 @@ const TEST_PLANS = [
     features: ['Team directing', 'Scheduled channels'],
     limits: { destinations: 8, cloudStreamHours: 20, storage: 250 },
     stripePriceId: 'price_test_broadcast',
+    contactOnly: true,
     hasWatermark: false,
     purchasable: true,
     legacy: false,
@@ -86,7 +87,7 @@ vi.mock('../../services/stripe', () => ({
   createCheckoutSession: (...args: unknown[]) => mockCreateCheckoutSession(...args),
   createPortalSession: (...args: unknown[]) => mockCreatePortalSession(...args),
   formatPrice: (price: number) => `$${price.toFixed(2).replace(/\.00$/, '')}`,
-  getPurchasablePlans: () => TEST_PLANS,
+  getPublicPlans: () => TEST_PLANS,
   isPlanCheckoutReady: (plan: { stripePriceId: string }) =>
     !plan.stripePriceId.startsWith('price_placeholder_'),
 }));
@@ -132,7 +133,7 @@ describe('PricingPage', () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
-        plans: TEST_PLANS.map((p) => ({ id: p.id, stripePriceId: p.stripePriceId, checkoutReady: true })),
+        plans: TEST_PLANS.map((p) => ({ id: p.id, stripePriceId: p.stripePriceId, checkoutReady: true, priceCents: Math.round(p.price * 100) })),
       }),
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -150,16 +151,17 @@ describe('PricingPage', () => {
     for (const name of ['Free', 'Creator', 'Professional', 'Enterprise']) {
       expect(screen.getByRole('heading', { name })).toBeInTheDocument();
     }
-    expect(screen.getByText('$9.99')).toBeInTheDocument();
-    expect(screen.getByText('$19.99')).toBeInTheDocument();
-    expect(screen.getByText('$59.99')).toBeInTheDocument();
+    expect(screen.getByText('$20')).toBeInTheDocument();
+    expect(screen.getByText('$80')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Contact us' })).toHaveAttribute('href', '/contact');
     expect(screen.getByText('Multistreaming')).toBeInTheDocument();
     expect(screen.getByText('Team directing')).toBeInTheDocument();
   });
 
-  it('sends a signed-out visitor to signup when choosing a plan', () => {
+  it('sends a signed-out visitor to signup when choosing a plan', async () => {
     mockUseAuth.mockReturnValue(authState(null));
     renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Creator' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Choose Creator' }));
     expect(mockNavigate).toHaveBeenCalledWith('/signup?plan=creator');
     expect(mockCreateCheckoutSession).not.toHaveBeenCalled();
@@ -169,6 +171,7 @@ describe('PricingPage', () => {
     mockUseAuth.mockReturnValue(authState('free'));
     renderPage();
     expect(screen.getByRole('button', { name: 'Current plan' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Upgrade to Creator' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Upgrade to Creator' }));
     await waitFor(() =>
       expect(mockCreateCheckoutSession).toHaveBeenCalledWith(
@@ -187,6 +190,7 @@ describe('PricingPage', () => {
   it('routes a paid-plan change through the customer portal, not a second Checkout', async () => {
     mockUseAuth.mockReturnValue(authState('professional'));
     renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Switch to Creator' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Creator' }));
     await waitFor(() =>
       expect(mockCreatePortalSession).toHaveBeenCalledWith(
@@ -206,15 +210,16 @@ describe('PricingPage', () => {
       json: async () => ({
         plans: TEST_PLANS.map((p) => ({
           id: p.id,
-          checkoutReady: p.id !== 'enterprise-studio',
+          checkoutReady: true,
+          priceCents: p.id === 'creator' ? 999 : Math.round(p.price * 100),
           stripePriceId: p.id === 'enterprise-studio' ? null : p.stripePriceId,
         })),
       }),
     });
     renderPage();
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Upgrade to Enterprise' })).toBeDisabled(),
+      expect(screen.getByRole('button', { name: 'Upgrade to Creator' })).toBeDisabled(),
     );
-    expect(screen.getByText('Not on sale yet — Stripe price not configured.')).toBeInTheDocument();
+    expect(screen.getByText('Checkout coming soon.')).toBeInTheDocument();
   });
 });

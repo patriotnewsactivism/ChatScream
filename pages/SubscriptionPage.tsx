@@ -7,14 +7,12 @@
  * usage from GET /api/billing/usage (item-16 metering + planLimits).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Loader2, Receipt } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  createCheckoutSession,
   createPortalSession,
   getPlanById,
-  PRICING_PLANS,
 } from '../services/stripe';
 import {
   cancelSubscription,
@@ -42,7 +40,6 @@ const SubscriptionPage: React.FC = () => {
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [busyPortal, setBusyPortal] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelResult, setCancelResult] = useState('');
@@ -72,27 +69,6 @@ const SubscriptionPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const handleUpgrade = async (priceId: string, id: string) => {
-    if (!sessionToken || !user) return;
-    setBusyPlanId(id);
-    setError('');
-    try {
-      const url = await createCheckoutSession(
-        priceId,
-        user.uid,
-        user.email || '',
-        `${window.location.origin}/dashboard?checkout=success`,
-        `${window.location.origin}/subscription`,
-        undefined,
-        sessionToken,
-      );
-      window.location.href = url;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.error'));
-      setBusyPlanId(null);
-    }
-  };
 
   const handlePortal = async () => {
     if (!sessionToken) return;
@@ -250,50 +226,10 @@ const SubscriptionPage: React.FC = () => {
           )}
         </section>
 
-        {/* Plans */}
-        <section aria-labelledby="plans-heading">
-          <h2 id="plans-heading" className="font-semibold mb-3">{t('subscription.upgrade')}</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {PRICING_PLANS.map((plan) => {
-              const isCurrent = plan.id === planId;
-              return (
-                <div
-                  key={plan.id}
-                  className={`p-5 rounded-xl border bg-dark-800/70 ${
-                    isCurrent ? 'border-brand-500' : 'border-gray-800'
-                  }`}
-                >
-                  <h3 className="font-bold">
-                    {plan.name}
-                    {isCurrent && (
-                      <span className="ml-2 text-[10px] font-bold uppercase bg-brand-500/20 text-brand-300 px-1.5 py-0.5 rounded">
-                        Current
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-sm text-gray-400 mt-1">{plan.description}</p>
-                  <p className="text-2xl font-bold mt-2">
-                    ${plan.price}
-                    <span className="text-sm text-gray-500 font-normal"> / month</span>
-                  </p>
-                  <ul className="text-xs text-gray-400 mt-3 space-y-1">
-                    {plan.features.slice(0, 5).map((feature) => (
-                      <li key={feature}>• {feature}</li>
-                    ))}
-                  </ul>
-                  {!isCurrent && plan.price > 0 && (
-                    <button
-                      onClick={() => void handleUpgrade(plan.stripePriceId, plan.id)}
-                      disabled={busyPlanId === plan.id}
-                      className="mt-4 w-full px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 font-semibold text-sm disabled:opacity-50"
-                    >
-                      {busyPlanId === plan.id ? 'Opening checkout…' : `Upgrade to ${plan.name}`}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+        <section>
+          <Link to="/pricing" className="inline-block rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold hover:bg-brand-500">
+            View plans and pricing
+          </Link>
         </section>
 
         {/* Invoices */}

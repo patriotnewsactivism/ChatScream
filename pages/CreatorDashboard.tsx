@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { Platform } from '../types';
-import { createCheckoutSession, getPlanById, PRICING_PLANS } from '../services/stripe';
+import { getPlanById, getPurchasablePlans } from '../services/stripe';
 import {
   formatCents,
   getConnectStatus,
@@ -58,8 +58,6 @@ const CreatorDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { projects } = useSceneProjects();
   const { userProfile, logout, sessionToken, refreshProfile } = useAuth();
-  const [upgrading, setUpgrading] = useState(false);
-  const [upgradeError, setUpgradeError] = useState('');
   const [analytics, setAnalytics] = useState<AnalyticsOverview | null>(null);
   const [leaderboardStats, setLeaderboardStats] = useState<LeaderboardStats | null>(null);
   const [schedules, setSchedules] = useState<StreamSchedule[]>([]);
@@ -93,7 +91,7 @@ const CreatorDashboard: React.FC = () => {
       ? ''
       : `${window.location.origin}/signup?ref=${encodeURIComponent(referralCode)}`;
   const canAccessAdmin = userProfile?.role === 'admin';
-  const nextPlan = PRICING_PLANS.find((p) => p.price > 0 && p.id !== plan);
+  const nextPlan = getPurchasablePlans().find((p) => p.price > 0 && p.id !== plan);
 
   const copyToClipboard = async (text: string) => {
     if (!text) return;
@@ -221,26 +219,7 @@ const CreatorDashboard: React.FC = () => {
     }
   };
 
-  const handleUpgrade = async () => {
-    if (!nextPlan || !userProfile) return;
-    setUpgrading(true);
-    setUpgradeError('');
-    try {
-      const url = await createCheckoutSession(
-        nextPlan.stripePriceId,
-        userProfile.uid,
-        userProfile.email,
-        `${window.location.origin}/dashboard?checkout=success`,
-        `${window.location.origin}/dashboard`,
-        referralCode || undefined,
-        sessionToken,
-      );
-      window.location.href = url;
-    } catch (err) {
-      setUpgradeError(err instanceof Error ? err.message : 'Could not start checkout.');
-      setUpgrading(false);
-    }
-  };
+
 
   const connected = userProfile?.connectedPlatforms || {};
   const destinations = [
@@ -944,16 +923,12 @@ const CreatorDashboard: React.FC = () => {
                   Unlock more destinations and advanced screams with {nextPlan.name}. Cloud
                   streaming is on the roadmap and not yet available.
                 </p>
-                {upgradeError && <p className="text-xs text-red-400 mb-2">{upgradeError}</p>}
                 <button
-                  onClick={handleUpgrade}
-                  disabled={upgrading}
+                  onClick={() => navigate('/pricing')}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-pink-600 hover:from-brand-500 hover:to-pink-500 font-semibold text-white text-sm flex items-center justify-center gap-2 disabled:opacity-60 transition-all"
                 >
                   <ArrowUpRight size={15} />
-                  {upgrading
-                    ? 'Redirecting…'
-                    : `Upgrade to ${nextPlan.name} — $${nextPlan.price}/mo`}
+                  {`View plans from $${nextPlan.price}/mo`}
                 </button>
               </div>
             )}

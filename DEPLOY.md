@@ -321,3 +321,15 @@ recording, region labels, timestamp) to the item 18 audit log.
   file and no live broadcast were exercised against this package in
   the build environment. The flows are covered by unit + router
   tests with a fake ffmpeg runner.
+
+### ChatScream monthly price rollout
+
+| Tier | USD/month | Billing-server variable |
+| --- | ---: | --- |
+| Starter | 8 | `STRIPE_PRICE_STARTER_800` |
+| Creator | 20 | `STRIPE_PRICE_CREATOR_2000` |
+| Broadcaster | 45 | `STRIPE_PRICE_BROADCASTER_4500` |
+| Professional | 80 | `STRIPE_PRICE_PROFESSIONAL_8000` |
+| Enterprise | Contact us | No self-serve price |
+
+Free remains available. Create four new recurring monthly USD prices in Stripe; do not change existing subscriptions, archive old prices, or remove previous bindings. Deploy the UI and billing server together. Verify the public catalog, the amount and interval on each Stripe Checkout preview (do not pay), the portal's existing subscription options, and the Enterprise contact route. Missing or mismatched prices must not generate new Checkout sessions.
