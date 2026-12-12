@@ -232,6 +232,7 @@ const LandingPage: React.FC = () => {
               onClick={() => setMobileMenuOpen((v) => !v)}
               className="md:hidden p-2 text-gray-300"
               aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={mobileMenuOpen}
             >
               {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
             </button>
@@ -250,6 +251,11 @@ const LandingPage: React.FC = () => {
                 {l.label}
               </a>
             ))}
+            {!user && (
+              <Link to="/login" className="block py-2 text-gray-300 hover:text-white">
+                Sign in
+              </Link>
+            )}
             <Link
               to={user ? '/studio' : '/signup'}
               className="block text-center px-4 py-2.5 rounded-lg bg-brand-500 font-bold"
