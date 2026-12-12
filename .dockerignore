@@ -27,3 +27,8 @@ payments/
 .DS_Store
 .vscode
 .idea
+
+# Hermes deployment env holds live secrets and lives inside the build
+# context (/opt/chatscream/infrastructure/hermes). Keep it out of the
+# image build entirely.
+infrastructure/hermes/.env*
