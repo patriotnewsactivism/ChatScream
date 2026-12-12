@@ -6,6 +6,7 @@ import CommandPalette, { type PaletteAction } from './CommandPalette';
 import GetOnAirStrip from './GetOnAirStrip';
 import { useStudioMode } from './studioMode';
 import AudioMixer from '../AudioMixer';
+import MobileAudioBar from './MobileAudioBar';
 import BackgroundSelector from '../BackgroundSelector';
 import EvidenceMarkerPanel from '../EvidenceMarkerPanel';
 import GraphicsOverlay from '../GraphicsOverlay';
@@ -19,7 +20,7 @@ import SceneSelector from '../SceneSelector';
 import ScreamQueuePanel from '../ScreamQueuePanel';
 import StreamScheduler from '../StreamScheduler';
 import VideoTransportBar from '../VideoTransportBar';
-import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor, Pause, Scissors, SplitSquareVertical, Subtitles, Users, Video, VideoOff, Zap } from 'lucide-react';
+import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor, Pause, Scissors, SplitSquareVertical, Subtitles, Users, Video, VideoOff, Volume2, Zap } from 'lucide-react';
 
 export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
   const { anchorConversation } = props;
@@ -27,7 +28,7 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
   const [talentRole, setTalentRole] = useState<AITalentRole>('anchor');
   const [talentOpen, setTalentOpen] = useState(false);
   const { setMode, isAdvanced, toggleMode } = useStudioMode();
-  const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, destinations, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarProviderStatus, avatarProviderName, avatarLoading, avatarError, programScene, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
+  const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, destinations, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarProviderStatus, avatarProviderName, avatarLoading, avatarError, programScene, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, avatarLevels, localListenEnabled, toggleLocalListen, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
   return (
     <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
       {!isMobile && (
@@ -344,6 +345,31 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
         {isMobile ? (
           // Mobile: simplified one-thumb field studio
           <div className="space-y-3 px-1">
+            {/* Audio first: meters, local sound and mic mute are always on
+                screen in portrait — never behind a drawer or a rotation. */}
+            <MobileAudioBar
+              levels={levels}
+              micMuted={isMicMuted}
+              onMicMuteToggle={() => setIsMicMuted((muted) => !muted)}
+              localListenEnabled={localListenEnabled}
+              onLocalListenToggle={toggleLocalListen}
+              audienceMonitorEnabled={audienceMonitorEnabled}
+              onAudienceMonitorToggle={toggleAudienceMonitor}
+              sceneVideoLevel={sceneVideoLevel}
+              avatarChannels={activeAvatars
+                .filter((anchor) => anchor.connected)
+                .map((anchor) => ({
+                  id: `avatar-${anchor.persona.id}`,
+                  label: anchor.persona.name,
+                  level: avatarLevels[`avatar:${anchor.persona.id}`] ?? anchor.level ?? 0,
+                }))}
+              guestChannels={guestConnections.map((guest) => ({
+                id: `guest-${guest.id}`,
+                label: guest.displayName,
+                level: guestLevels[`guest:${guest.id}`] ?? 0,
+                muted: guestMuted[guest.id] ?? false,
+              }))}
+            />
             {/* Primary action buttons — big, finger-friendly */}
             <div className="grid grid-cols-3 gap-2">
               <button
@@ -436,6 +462,104 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
             {/* Slide-up drawer — advanced controls */}
             {showMobileDrawer && (
               <div className="space-y-4 bg-dark-900 border border-gray-700 rounded-xl p-3 animate-fade-in">
+                {/* Full mixer: every fader, mute and solo, in portrait. */}
+                <CollapsibleSection
+                  title="Audio"
+                  hint="Levels, faders, mute, solo, ducking"
+                  icon={<Volume2 size={13} />}
+                  defaultOpen
+                >
+                  <AudioMixer
+                    micVolume={micVolume}
+                    musicVolume={musicVolume}
+                    videoVolume={videoVolume}
+                    screenVolume={screenVolume}
+                    onMicVolumeChange={setMicVolume}
+                    onMusicVolumeChange={setMusicVolume}
+                    onVideoVolumeChange={setVideoVolume}
+                    onScreenVolumeChange={setScreenVolume}
+                    micLevel={levels.mic}
+                    musicLevel={levels.music}
+                    videoLevel={levels.video}
+                    screenLevel={levels.screen ?? 0}
+                    masterLevel={levels.master ?? 0}
+                    sceneVideoLevel={sceneVideoLevel}
+                    isMicMuted={isMicMuted}
+                    onMicMuteToggle={() => setIsMicMuted(!isMicMuted)}
+                    musicMuted={musicMuted}
+                    onMusicMuteToggle={() => setMusicMuted(!musicMuted)}
+                    videoMuted={videoMuted}
+                    onVideoMuteToggle={() => setVideoMuted(!videoMuted)}
+                    screenMuted={screenMuted}
+                    onScreenMuteToggle={() => setScreenMuted(!screenMuted)}
+                    musicSolo={musicSolo}
+                    onMusicSoloToggle={() => setMusicSolo(!musicSolo)}
+                    videoSolo={videoSolo}
+                    onVideoSoloToggle={() => setVideoSolo(!videoSolo)}
+                    screenSolo={screenSolo}
+                    onScreenSoloToggle={() => setScreenSolo(!screenSolo)}
+                    duckingEnabled={duckingEnabled}
+                    onDuckingToggle={() => setDuckingEnabled(!duckingEnabled)}
+                    guestChannels={guestConnections.map((g) => ({
+                      id: g.id,
+                      name: g.displayName,
+                      level: guestLevels[`guest:${g.id}`] ?? 0,
+                      muted: guestMuted[g.id] ?? false,
+                      onMuteToggle: () => {
+                        const next = !(guestMuted[g.id] ?? false);
+                        setGuestMuted((prev) => ({ ...prev, [g.id]: next }));
+                        setGuestChannelMuted(g.id, next);
+                      },
+                      volume: guestVolumes[g.id] ?? 0.8,
+                      onVolumeChange: (v) => {
+                        setGuestVolumes((prev) => ({ ...prev, [g.id]: v }));
+                        setGuestChannelVolume(g.id, v);
+                      },
+                    }))}
+                    audienceMonitorEnabled={audienceMonitorEnabled}
+                    onAudienceMonitorToggle={toggleAudienceMonitor}
+                  />
+                </CollapsibleSection>
+
+                {/* Backgrounds: desktop had this and the phone did not. */}
+                <CollapsibleSection
+                  title="Background"
+                  hint="What sits behind you"
+                  icon={<Layers size={13} />}
+                >
+                  <BackgroundSelector
+                    currentBackgroundId={activeBackgroundId}
+                    onSelect={(url, id) => {
+                      setActiveBackgroundUrl(url);
+                      setActiveBackgroundId(id);
+                    }}
+                  />
+                </CollapsibleSection>
+
+                {isAdvanced && (
+                  <CollapsibleSection
+                    title="Graphics"
+                    hint="Lower thirds, tickers, scoreboards"
+                    icon={<Layers size={13} />}
+                  >
+                    <GraphicsOverlay
+                      state={graphicsState}
+                      onChange={setGraphicsState}
+                      engineState={engineGraphics}
+                      onEngineChange={setEngineGraphics}
+                    />
+                  </CollapsibleSection>
+                )}
+
+                <CollapsibleSection
+                  title="Rundown"
+                  hint="Show order and timing"
+                  icon={<Bookmark size={13} />}
+                  advancedOnly
+                >
+                  <RundownPanel rundown={rundown} scenes={sceneLibrary.scenes} />
+                </CollapsibleSection>
+
                 <div className="flex items-center gap-2">
                   <LayoutSelector currentLayout={layout} onSelect={setLayout} />
                   <button

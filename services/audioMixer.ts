@@ -14,6 +14,14 @@
  *   bus ──► master gain ──► compressor ──► limiter ──► master analyser
  *     ──► MediaStreamDestination (the program stream: broadcast + recording)
  *   limiter ──► monitor gain ──► ctx.destination (headphone monitoring)
+ * Local listen (always-on studio sound):
+ *   duck ──► listen send ──► listen gain ──► ctx.destination
+ *   Every channel except the mic reaches the speakers this way, so the
+ *   operator hears anchors, guests, music and video without turning on
+ *   the headphone monitor. The mic is deliberately excluded: it is the
+ *   one source that would feed back through a phone speaker. The listen
+ *   sends close automatically whenever the headphone monitor is on, so
+ *   nothing is ever heard twice.
  * Off-stage talkback (guest-to-stage feature):
  *   duck ──► program send ──► bus           (gain 1 on stage, 0 off stage)
  *   duck ──► talkback send ──► monitor gain (gain 0 on stage, 1 off stage)
@@ -146,6 +154,8 @@ interface ChannelNodes {
   programSend: GainNode;
   /** duck ──► monitor only. 0 on stage, 1 off stage. */
   talkbackSend: GainNode;
+  /** duck ──► local listen bus (speakers, mic excluded). */
+  listenSend: GainNode;
   stream: MediaStream | null;
   element: HTMLMediaElement | null;
   prevElementMuted: boolean;
@@ -175,6 +185,9 @@ export class AudioMixerEngine {
   private masterAnalyser: AnalyserNode | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
   private monitorGain: GainNode | null = null;
+  /** Always-on local sound bus (everything except the mic). */
+  private listenGain: GainNode | null = null;
+  private localListenEnabled = true;
   private channels = new Map<string, ChannelNodes>();
   /** Config set before a channel exists (or while detached) — applied on attach. */
   private pendingConfig = new Map<string, MixerChannelOptions>();
@@ -262,6 +275,12 @@ export class AudioMixerEngine {
     this.monitorGain = ctx.createGain();
     this.monitorGain.gain.value = this.monitorEnabled ? 1 : 0;
     this.monitorGain.connect(ctx.destination);
+
+    // Local listen: the sound the operator hears in the room. Separate
+    // from the headphone monitor so the studio is never silent by default.
+    this.listenGain = ctx.createGain();
+    this.listenGain.gain.value = this.localListenEnabled ? 1 : 0;
+    this.listenGain.connect(ctx.destination);
 
     this.bus.connect(this.masterGain);
     this.masterGain.connect(this.compressor);
@@ -419,6 +438,7 @@ export class AudioMixerEngine {
     try {
       nodes.programSend.disconnect();
       nodes.talkbackSend.disconnect();
+      nodes.listenSend.disconnect();
     } catch {
       // Already disconnected.
     }
@@ -516,6 +536,22 @@ export class AudioMixerEngine {
     if (this.monitorGain && this.ctx) {
       this.monitorGain.gain.setTargetAtTime(enabled ? 1 : 0, this.ctx.currentTime, 0.02);
     }
+    // The monitor already carries every channel; closing the listen sends
+    // keeps a channel from being heard twice.
+    this.applyListenRouting();
+  }
+
+  /** Local studio sound (speakers) on/off. On by default. */
+  setLocalListenEnabled(enabled: boolean): void {
+    this.localListenEnabled = enabled;
+    if (this.listenGain && this.ctx) {
+      this.listenGain.gain.setTargetAtTime(enabled ? 1 : 0, this.ctx.currentTime, 0.02);
+    }
+    this.applyListenRouting();
+  }
+
+  isLocalListenEnabled(): boolean {
+    return this.localListenEnabled;
   }
 
   // ── meters + ducking ───────────────────────────────────────────────────
@@ -569,6 +605,11 @@ export class AudioMixerEngine {
     } catch {
       // Already disconnected.
     }
+    try {
+      this.listenGain?.disconnect();
+    } catch {
+      // Already disconnected.
+    }
     const ctx = this.ctx;
     this.ctx = null;
     this.bus = null;
@@ -578,6 +619,7 @@ export class AudioMixerEngine {
     this.masterAnalyser = null;
     this.dest = null;
     this.monitorGain = null;
+    this.listenGain = null;
     this.duckLevel = 1;
     if (ctx) {
       try {
@@ -615,8 +657,10 @@ export class AudioMixerEngine {
     const duck = ctx.createGain();
     const programSend = ctx.createGain();
     const talkbackSend = ctx.createGain();
+    const listenSend = ctx.createGain();
     programSend.gain.value = config.onProgram ? 1 : 0;
     talkbackSend.gain.value = config.onProgram ? 0 : 1;
+    listenSend.gain.value = 0;
 
     let filter: BiquadFilterNode | null = null;
     if (kind === 'mic') {
@@ -636,6 +680,8 @@ export class AudioMixerEngine {
     programSend.connect(bus);
     duck.connect(talkbackSend);
     if (this.monitorGain) talkbackSend.connect(this.monitorGain);
+    duck.connect(listenSend);
+    if (this.listenGain) listenSend.connect(this.listenGain);
 
     const nodes: ChannelNodes = {
       id,
@@ -650,6 +696,7 @@ export class AudioMixerEngine {
       duck,
       programSend,
       talkbackSend,
+      listenSend,
       stream: null,
       element: null,
       prevElementMuted: false,
@@ -662,6 +709,7 @@ export class AudioMixerEngine {
     this.applyConfig(id, config);
     this.applySolo();
     this.applyDuckLevel();
+    this.applyListenRouting();
     return nodes;
   }
 
@@ -693,6 +741,20 @@ export class AudioMixerEngine {
     for (const nodes of this.channels.values()) {
       const silenced = nodes.config.muted || (anySolo && !nodes.config.solo);
       nodes.mute.gain.setTargetAtTime(silenced ? 0 : 1, this.ctx.currentTime, 0.01);
+    }
+  }
+
+  /**
+   * Local listen routing: every channel except the mic plays to the
+   * speakers while the headphone monitor is off. Turning the monitor on
+   * closes these sends so a channel is never heard twice.
+   */
+  private applyListenRouting(): void {
+    if (!this.ctx) return;
+    const active = this.localListenEnabled && !this.monitorEnabled;
+    for (const nodes of this.channels.values()) {
+      const on = active && nodes.kind !== 'mic';
+      nodes.listenSend.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.02);
     }
   }
 
