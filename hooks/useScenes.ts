@@ -63,50 +63,99 @@ const full = (
  * first run rather than rendered from a frozen constant, so renaming or
  * reordering them behaves the same as for a scene the user made themselves.
  */
+const cameraScene: Scene = {
+  id: 'camera-only',
+  name: 'Camera',
+  transition: { ...DEFAULT_SCENE_TRANSITION },
+  sources: [full('cam-1', 'camera')],
+};
+
+const screenScene: Scene = {
+  id: 'screen-cam-pip',
+  name: 'Screen + camera',
+  transition: { ...DEFAULT_SCENE_TRANSITION },
+  sources: [
+    full('screen-1', 'screen'),
+    full('cam-1', 'camera', { x: 928, y: 504, width: 320, height: 180, zIndex: 2 }),
+  ],
+};
+
+const slate = (id: string, name: string): Scene => ({
+  id,
+  name,
+  transition: { ...DEFAULT_SCENE_TRANSITION },
+  sources: [
+    full('slate-title', 'text', { name, x: 496, y: 331, width: 400, height: 48 }),
+  ],
+});
+
 export const DEFAULT_SCENES: Scene[] = [
+  cameraScene,
+  screenScene,
+  slate('brb', 'Be right back'),
+];
+
+// Match the original saved presets so existing installations get the clean
+// layouts while renamed, duplicated, and edited scenes keep their content.
+const legacyImage = (photo: string) =>
+  full('bg-1', 'image', { url: `https://images.unsplash.com/photo-${photo}` });
+
+const legacyPresets: { previous: Scene; replacement: Scene }[] = [
+  { previous: { ...cameraScene, name: 'Camera Only' }, replacement: cameraScene },
   {
-    id: 'camera-only',
-    name: 'Camera Only',
-    transition: { ...DEFAULT_SCENE_TRANSITION },
-    sources: [full('cam-1', 'camera')],
+    previous: {
+      ...screenScene,
+      name: 'Screen + Cam PIP',
+      sources: [
+        full('screen-1', 'screen'),
+        full('cam-1', 'camera', { x: 960, y: 540, width: 320, height: 180, zIndex: 2 }),
+      ],
+    },
+    replacement: screenScene,
   },
   {
-    id: 'screen-cam-pip',
-    name: 'Screen + Cam PIP',
-    transition: { ...DEFAULT_SCENE_TRANSITION },
-    sources: [
-      full('screen-1', 'screen'),
-      full('cam-1', 'camera', { x: 960, y: 540, width: 320, height: 180, zIndex: 2 }),
-    ],
+    previous: {
+      ...slate('starting-soon', 'Starting Soon'),
+      sources: [
+        legacyImage('1557683316-973673baf926'),
+        full('text-1', 'text', { x: 440, y: 300, width: 400, height: 100, zIndex: 2 }),
+      ],
+    },
+    replacement: slate('starting-soon', 'Starting soon'),
   },
   {
-    id: 'starting-soon',
-    name: 'Starting Soon',
-    transition: { ...DEFAULT_SCENE_TRANSITION },
-    sources: [
-      full('bg-1', 'image', { url: 'https://images.unsplash.com/photo-1557683316-973673baf926' }),
-      full('text-1', 'text', { x: 440, y: 300, width: 400, height: 100, zIndex: 2 }),
-    ],
+    previous: {
+      ...slate('brb', 'BRB'),
+      sources: [
+        legacyImage('1557682250-33bd709cbe85'),
+        full('text-brb', 'text', { x: 500, y: 300, width: 280, height: 80, zIndex: 2 }),
+      ],
+    },
+    replacement: DEFAULT_SCENES[2],
   },
   {
-    id: 'brb',
-    name: 'BRB',
-    transition: { ...DEFAULT_SCENE_TRANSITION },
-    sources: [
-      full('bg-1', 'image', { url: 'https://images.unsplash.com/photo-1557682250-33bd709cbe85' }),
-      full('text-brb', 'text', { x: 500, y: 300, width: 280, height: 80, zIndex: 2 }),
-    ],
-  },
-  {
-    id: 'just-chatting',
-    name: 'Just Chatting',
-    transition: { ...DEFAULT_SCENE_TRANSITION },
-    sources: [
-      full('bg-1', 'image', { url: 'https://images.unsplash.com/photo-1557682224-5b8590cd9ec5' }),
-      full('cam-1', 'camera', { x: 50, y: 50, width: 800, height: 450, zIndex: 2 }),
-    ],
+    previous: {
+      ...cameraScene,
+      id: 'just-chatting',
+      name: 'Just Chatting',
+      sources: [
+        legacyImage('1557682224-5b8590cd9ec5'),
+        full('cam-1', 'camera', { x: 50, y: 50, width: 800, height: 450, zIndex: 2 }),
+      ],
+    },
+    replacement: { ...cameraScene, id: 'just-chatting', name: 'Just chatting' },
   },
 ];
+
+const refreshDefaultScene = (scene: Scene): Scene =>
+  legacyPresets.find(({ previous }) =>
+    scene.id === previous.id &&
+    scene.name === previous.name &&
+    !scene.createdAt &&
+    !scene.updatedAt &&
+    JSON.stringify(scene.sources) === JSON.stringify(previous.sources) &&
+    JSON.stringify(scene.transition) === JSON.stringify(previous.transition),
+  )?.replacement ?? scene;
 
 const isScene = (v: unknown): v is Scene => {
   if (!v || typeof v !== 'object') return false;
@@ -121,7 +170,7 @@ const readStored = (): Scene[] | null => {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    const scenes = parsed.filter(isScene);
+    const scenes = parsed.filter(isScene).map(refreshDefaultScene);
     return scenes.length ? scenes : null;
   } catch {
     return null;
@@ -226,7 +275,7 @@ export const useScenes = (): UseScenesResult => {
     void loadSceneSnapshot().then((snapshot) => {
       if (cancelled) return;
       if (snapshot) {
-        const valid = snapshot.scenes.filter(isScene);
+        const valid = snapshot.scenes.filter(isScene).map(refreshDefaultScene);
         if (valid.length) {
           scenesRef.current = valid;
           activeIdRef.current =

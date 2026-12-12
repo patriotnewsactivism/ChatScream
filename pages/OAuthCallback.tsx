@@ -167,7 +167,7 @@ const OAuthCallback: React.FC = () => {
             );
             scheduleExit(() => window.close());
           } else {
-            scheduleExit(() => navigate('/studio'));
+            scheduleExit(() => navigate('/studio?tab=destinations'));
           }
         } catch {
           // ignore

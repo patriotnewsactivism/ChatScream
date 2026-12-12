@@ -9,7 +9,6 @@ import {
   MediaType,
   BrandingSettings,
   Scene,
-  AvatarPersona,
   AvatarAudioConfig,
 } from './types';
 import { useAudioPipeline } from './hooks/useAudioPipeline';
@@ -36,6 +35,7 @@ import { useEvidenceMarkers } from './hooks/useEvidenceMarkers';
 import { useStreamTranscript } from './hooks/useStreamTranscript';
 import { useJournalismWorkspace } from './hooks/useJournalismWorkspace';
 import { useAIProducer } from './hooks/useAIProducer';
+<<<<<<< Updated upstream
 import {
   MockAvatarProvider,
   createAvatarProvider,
@@ -49,13 +49,17 @@ import {
   type VirtualStudioLayoutId,
 } from './services/avatarSources';
 import type { ActiveAvatar } from './components/AvatarStudioPanel';
+=======
+import { useStudioAnchors } from './hooks/useStudioAnchors';
+import { buildAnchorProgram, type VirtualStudioLayoutId } from './services/avatarSources';
+>>>>>>> Stashed changes
 import { useScenes } from './hooks/useScenes';
 import { useGuestStage } from './hooks/useGuestStage';
 import { offStageGuestIds } from './services/stageLayouts';
 import { useRundown } from './hooks/useRundown';
 import { sourceRegistry } from './services/sourceRegistry';
 import { setNativeBroadcastLive } from './services/nativeBridge';
-import CanvasCompositor, { CanvasRef, CanvasResolution, AvatarVideoInput } from './components/CanvasCompositor';
+import CanvasCompositor, { CanvasRef, CanvasResolution } from './components/CanvasCompositor';
 import ProgramPreview from './components/ProgramPreview';
 import DirectorMode from './components/DirectorMode';
 import DestinationManager from './components/DestinationManager';
@@ -144,6 +148,7 @@ import {
   type AIModeratorUsage,
 } from './services/aiModeratorService';
 import { getCurrentSessionToken } from './services/backend';
+import { prepareConnectedDestination, readSavedOAuthDestinations, saveOAuthDestinations } from './services/oauthService';
 import { importMediaFiles, loadLibraryAssets, blobToObjectUrl } from './services/mediaLibrary';
 import {
   deleteMedia as deleteLibraryMedia,
@@ -237,7 +242,7 @@ const App: FC = () => {
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [activeTab, setActiveTab] = useState<
     'studio' | 'destinations' | 'branding' | 'media' | 'graphics' | 'chat'
-  >('studio');
+  >(() => new URLSearchParams(window.location.search).get('tab') === 'destinations' ? 'destinations' : 'studio');
 
   // Switcher: program/preview multiview
   const [multiviewEnabled, setMultiviewEnabled] = useState(false);
@@ -329,7 +334,16 @@ const App: FC = () => {
     bitrate: 0,
   });
 
-  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [destinations, setDestinations] = useState<Destination[]>(() => user?.uid ? readSavedOAuthDestinations(user.uid) : []);
+  const [destinationOwner, setDestinationOwner] = useState(user?.uid);
+  useEffect(() => {
+    if (destinationOwner !== user?.uid) {
+      setDestinations(user?.uid ? readSavedOAuthDestinations(user.uid) : []);
+      setDestinationOwner(user?.uid);
+    } else if (user?.uid) {
+      saveOAuthDestinations(user.uid, destinations);
+    }
+  }, [destinationOwner, destinations, user?.uid]);
   // Real broadcast health from the relay (live vs connecting vs failed),
   // never "the connect call succeeded". Updated by RTMPSender.
   const [broadcastHealth, setBroadcastHealth] = useState<BroadcastStatus | null>(null);
@@ -407,6 +421,7 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
+<<<<<<< Updated upstream
   // virtual anchors (item 23): avatar sources in the studio.
   //
   // Anam is the avatar provider of record: the API key lives on this app's
@@ -439,6 +454,15 @@ const App: FC = () => {
       setAvatarProviderStatus('mock');
     }
   }, [sessionToken]);
+=======
+  const anchors = useStudioAnchors(sessionToken);
+  const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
+  const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
+  const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('corner');
+  const [avatarScriptText, setAvatarScriptText] = useState('');
+  const avatarInterviewMode = avatarLayout === 'interview';
+  const setAvatarInterviewMode = (enabled: boolean) => setAvatarLayout(enabled ? 'interview' : 'corner');
+>>>>>>> Stashed changes
 
   // guest cameras
   const [guestRoomId] = useState(() => generateRoomId());
@@ -613,6 +637,17 @@ const App: FC = () => {
   const localRecording = useLocalRecording({ quality: recordingQuality }, resourceGuard.level);
   const clipBufferRef = useRef<ClipBuffer | null>(null);
 
+  const programScene = useMemo(
+    () => buildAnchorProgram(activeScene, activeAvatars, avatarLayout, avatarInterviewMode ? guestConnections[0] : undefined),
+    [activeScene, activeAvatars, avatarLayout, avatarInterviewMode, guestConnections],
+  );
+  const onProgramAvatarStreams = useMemo(
+    () => avatarStreams.filter((feed) => programScene?.sources.some(
+      (source) => source.isVisible && source.deviceId === `avatar:${feed.id}`,
+    )),
+    [avatarStreams, programScene],
+  );
+
   // audio pipeline — the mixer's master output (combinedStream) is the
   // audio the broadcast and the local recording consume (see
   // handleBroadcast / toggleRecording). The compositor's program stream
@@ -646,11 +681,11 @@ const App: FC = () => {
       stream: g.stream,
       displayName: g.displayName,
     })),
-    avatarStreams,
+    avatarStreams: onProgramAvatarStreams,
     // Off-stage guests stay out of the program mix but reach the monitor.
     offStageGuestIds: offStageGuestIds(
       guestConnections.map((g) => g.id),
-      activeScene,
+      programScene,
     ),
     micVolume,
     musicVolume,
@@ -672,59 +707,10 @@ const App: FC = () => {
   }, [initAudio]);
 
   // ── virtual anchors (item 23) ──────────────────────────────────────────
-  // Selecting a persona connects it (mock feed until a provider is
-  // configured) and cues it as the speaker; selecting an active avatar
-  // just cues it. Avatar feeds ride the compositor and the mixer like
-  // guest cameras.
-  const handleSelectAvatar = useCallback(
-    (persona: AvatarPersona) => {
-      setActiveAvatars((prev) => {
-        if (prev.some((a) => a.persona.id === persona.id)) {
-          return prev.map((a) => ({ ...a, speaking: a.persona.id === persona.id }));
-        }
-        return [
-          ...prev.map((a) => ({ ...a, speaking: false })),
-          { persona, connected: false, speaking: true, audio: defaultAvatarAudio() },
-        ];
-      });
-      if (!avatarSessionsRef.current.has(persona.id)) {
-        void avatarProviderRef.current
-          .connect(persona.id)
-          .then((session) => {
-            avatarSessionsRef.current.set(persona.id, session);
-            setActiveAvatars((prev) =>
-              prev.map((a) =>
-                a.persona.id === persona.id ? { ...a, connected: session.hasMedia } : a,
-              ),
-            );
-            if (session.stream) {
-              setAvatarStreams((prev) => [
-                ...prev.filter((s) => s.id !== persona.id),
-                { id: persona.id, stream: session.stream as MediaStream, displayName: persona.name },
-              ]);
-            }
-          })
-          .catch((error) => console.warn('Avatar connect failed:', error));
-      }
-    },
-    [],
-  );
-
-  const handleRemoveAvatar = useCallback((personaId: string) => {
-    const session = avatarSessionsRef.current.get(personaId);
-    if (session) {
-      avatarProviderRef.current.disconnect(session);
-      avatarSessionsRef.current.delete(personaId);
-    }
-    setAvatarStreams((prev) => prev.filter((s) => s.id !== personaId));
-    setActiveAvatars((prev) => prev.filter((a) => a.persona.id !== personaId));
-  }, []);
-
-  const handleCueAvatar = useCallback((personaId: string) => {
-    setActiveAvatars((prev) =>
-      prev.map((a) => ({ ...a, speaking: a.persona.id === personaId })),
-    );
-  }, []);
+  const handleSelectAvatar = useCallback((persona: Parameters<typeof connectAnchor>[0]) => {
+    initAudio();
+    connectAnchor(persona);
+  }, [connectAnchor, initAudio]);
 
   const handleAvatarAudioChange = useCallback(
     (personaId: string, audio: AvatarAudioConfig) => {
@@ -734,23 +720,9 @@ const App: FC = () => {
       setAvatarVolume(personaId, audio.volume);
       setAvatarMuted(personaId, audio.isMuted);
     },
-    [setAvatarVolume, setAvatarMuted],
+    [setActiveAvatars, setAvatarVolume, setAvatarMuted],
   );
 
-  const handleSendAvatarScript = useCallback((personaId: string, scriptText: string) => {
-    sendAvatarScript(personaId, scriptText);
-    const session = avatarSessionsRef.current.get(personaId);
-    if (session) {
-      void avatarProviderRef.current
-        .speak(session, scriptText)
-        .catch((error) => console.warn('Avatar speak failed:', error));
-    }
-  }, []);
-
-  // ── AI broadcast producer (item 22) ────────────────────────────────────
-  // Heuristic detectors over live studio state; sensitive on-air actions
-  // always wait in the manual approval queue. No model provider is
-  // configured, so model features report disabled rather than erroring.
   const aiProducer = useAIProducer({
     authToken: sessionToken ?? undefined,
     inputs: {
@@ -1542,11 +1514,6 @@ const App: FC = () => {
         if (!d.streamKey && d.authType !== 'oauth') {
           issues.push(`${d.name}: Missing stream key`);
         }
-        if (d.streamKey === 'oauth-linked') {
-          issues.push(
-            `${d.name}: OAuth connected but stream key not yet fetched. Re-select this destination to fetch your stream key.`,
-          );
-        }
       }
       if (issues.length > 0) {
         return alert(
@@ -1566,7 +1533,20 @@ const App: FC = () => {
       broadcastStartingRef.current = true;
       setIsBroadcastStarting(true);
       try {
-        await ensureSender().connect(outputStream, destinations);
+        const prepared = new Map<string, Destination>();
+        const preparationOrder = [...enabledDests].sort((a, b) =>
+          Number(a.platform === Platform.FACEBOOK) - Number(b.platform === Platform.FACEBOOK),
+        );
+        for (const destination of preparationOrder) {
+          try {
+            prepared.set(destination.id, await prepareConnectedDestination(destination));
+          } catch (cause) {
+            throw new Error(`${destination.name}: ${cause instanceof Error ? cause.message : 'Could not prepare the stream.'}`);
+          }
+        }
+        const readyDestinations = destinations.map((destination) => prepared.get(destination.id) ?? destination);
+        setDestinations((current) => current.map((destination) => prepared.get(destination.id) ?? destination));
+        await ensureSender().connect(outputStream, readyDestinations);
         const sessionId = rtmpSenderRef.current?.getSessionId();
         if (sessionId) {
           saveResumeSession(sessionId);
@@ -2150,9 +2130,16 @@ const App: FC = () => {
     streamTranscript,
     navigate,
     aiProducer,
+<<<<<<< Updated upstream
     avatarPersonas: STUDIO_PERSONAS,
     avatarProviderStatus,
     avatarProviderName,
+=======
+    avatarPersonas: anchors.personas,
+    avatarLoading: anchors.loading,
+    avatarError: anchors.error,
+    programScene,
+>>>>>>> Stashed changes
     activeAvatars: activeAvatars.map((a) => ({
       ...a,
       level: avatarLevels[`avatar:${a.persona.id}`],

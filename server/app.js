@@ -1545,17 +1545,17 @@ const executeWithYouTubeAccessToken = async (uid, handler) => {
 const DESTINATION_OAUTH_PLATFORMS = ['youtube', 'facebook', 'twitch', 'tiktok'];
 
 const getFacebookOAuthCredentials = () => ({
-  appId: String(process.env.FACEBOOK_APP_ID || '').trim(),
+  appId: String(process.env.FACEBOOK_APP_ID || getConfig('oauth')?.facebookAppId || '').trim(),
   appSecret: String(process.env.FACEBOOK_APP_SECRET || '').trim(),
 });
 
 const getTwitchOAuthCredentials = () => ({
-  clientId: String(process.env.TWITCH_CLIENT_ID || '').trim(),
+  clientId: String(process.env.TWITCH_CLIENT_ID || getConfig('oauth')?.twitchClientId || '').trim(),
   clientSecret: String(process.env.TWITCH_CLIENT_SECRET || '').trim(),
 });
 
 const getTikTokOAuthCredentials = () => ({
-  clientKey: String(process.env.TIKTOK_CLIENT_KEY || '').trim(),
+  clientKey: String(process.env.TIKTOK_CLIENT_KEY || getConfig('oauth')?.tiktokClientKey || '').trim(),
   clientSecret: String(process.env.TIKTOK_CLIENT_SECRET || '').trim(),
 });
 
@@ -3106,6 +3106,49 @@ app.get('/api/public/oauth-debug', (req, res) => {
   });
 });
 
+const getAnamPersonas = () => {
+  if (!process.env.ANAM_API_KEY?.trim()) return {};
+  return Object.fromEntries(
+    [
+      ['marcus-cole', process.env.ANAM_MARCUS_COLE_PERSONA_ID],
+      ['hank-vance', process.env.ANAM_HANK_VANCE_PERSONA_ID],
+    ].filter(([, id]) => id?.trim()),
+  );
+};
+
+app.get('/api/avatar/anam/config', requireAuth, (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ personas: Object.keys(getAnamPersonas()) });
+});
+
+app.post(
+  '/api/avatar/anam/session',
+  requireAuth,
+  rateLimiter(8),
+  asyncHandler(async (req, res) => {
+    const personas = getAnamPersonas();
+    const requested = String(req.body?.personaId || '');
+    if (!Object.hasOwn(personas, requested)) {
+      throw createHttpError(404, 'This AI anchor is unavailable. Ask your studio admin to configure it.');
+    }
+    const response = await fetch('https://api.anam.ai/v1/auth/session-token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.ANAM_API_KEY.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ personaId: personas[requested].trim() }),
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => {
+      throw createHttpError(502, 'Anam did not respond. Try connecting again.');
+    });
+    const payload = await parseJsonResponse(response);
+    if (!response.ok || typeof payload?.sessionToken !== 'string' || !payload.sessionToken) {
+      throw createHttpError(502, 'Anam could not create the anchor session. Check the provider settings.');
+    }
+    res.set('Cache-Control', 'no-store').json({ sessionToken: payload.sessionToken });
+  }),
+);
+
 app.get('/api/capabilities', requireAuth, (_req, res) => {
   res.json(getBackendCapabilities());
 });
@@ -3404,7 +3447,7 @@ app.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const pageId = String(req.body?.pageId || '').trim();
-    if (!pageId) {
+    if (!/^\d+$/.test(pageId)) {
       res.status(400).json({ message: 'Select a managed Facebook Page to go live.' });
       return;
     }
@@ -3437,7 +3480,7 @@ app.post(
         Authorization: `Bearer ${pageAccessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ title, status: 'UNPUBLISHED' }),
+      body: JSON.stringify({ title, status: 'LIVE_NOW', stop_on_delete_stream: true }),
     });
     const livePayload = await parseJsonResponse(liveRes);
     if (!liveRes.ok || !livePayload?.id) {
@@ -3486,18 +3529,28 @@ app.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const title = String(req.body?.title || '').trim();
+    const channelId = String(req.body?.channelId || '').trim();
+    const privacyStatus = ['private', 'unlisted', 'public'].includes(req.body?.privacyStatus)
+      ? req.body.privacyStatus : 'unlisted';
     const result = await executeWithYouTubeAccessToken(req.auth.record.uid, async (accessToken) => {
-      // Reuse the same stream the stream-key endpoint hands out, so the
-      // broadcast and the RTMP ingest always agree.
+      if (channelId && !(await listYouTubeChannels(accessToken)).some((channel) => channel.id === channelId)) {
+        throw createHttpError(400, 'Reconnect YouTube and select the channel you want to stream to.');
+      }
       const streams = await listYouTubeStreams(accessToken);
       let stream = streams.find((candidate) => {
         const info = parseYouTubeIngestionInfo(candidate);
-        return info.streamKey && info.ingestUrl;
+        return info.streamKey && info.ingestUrl &&
+          candidate?.snippet?.title?.startsWith('ChatScream Stream ') &&
+          (!channelId || candidate.snippet.channelId === channelId);
       });
       if (!stream) stream = await createYouTubeStream(accessToken);
       const streamId = String(stream?.id || '').trim();
-      if (!streamId) {
+      const ingest = parseYouTubeIngestionInfo(stream);
+      if (!streamId || !ingest.streamKey || !ingest.ingestUrl) {
         throw createHttpError(502, 'YouTube did not return a live stream to bind the broadcast to.');
+      }
+      if (channelId && stream.snippet?.channelId !== channelId) {
+        throw createHttpError(400, 'Reconnect YouTube as the channel you want to stream to.');
       }
       // Reuse an upcoming broadcast already bound to this stream.
       const listed = await youtubeApiRequest({
@@ -3505,13 +3558,15 @@ app.post(
         pathName: 'liveBroadcasts',
         query: {
           part: 'id,snippet,status,contentDetails',
-          mine: 'true',
           broadcastStatus: 'upcoming',
           maxResults: '10',
         },
       });
       const existing = (Array.isArray(listed?.items) ? listed.items : []).find(
-        (broadcast) => String(broadcast?.contentDetails?.boundStreamId || '') === streamId,
+        (broadcast) => String(broadcast?.contentDetails?.boundStreamId || '') === streamId &&
+          broadcast?.status?.privacyStatus === privacyStatus &&
+          broadcast?.contentDetails?.enableAutoStart &&
+          broadcast?.snippet?.title?.startsWith('ChatScream Stream '),
       );
       if (existing) {
         return {
@@ -3519,6 +3574,7 @@ app.post(
           streamId,
           status: String(existing?.status?.lifeCycleStatus || 'ready'),
           reused: true,
+          ...ingest,
         };
       }
       const created = await youtubeApiRequest({
@@ -3531,7 +3587,7 @@ app.post(
             title: title || `ChatScream Stream ${new Date().toISOString()}`,
             scheduledStartTime: new Date().toISOString(),
           },
-          status: { privacyStatus: 'public' },
+          status: { privacyStatus },
           contentDetails: { enableAutoStart: true, enableAutoStop: true },
         },
       });
@@ -3545,7 +3601,7 @@ app.post(
         method: 'POST',
         query: { part: 'id,contentDetails', id: broadcastId, streamId },
       });
-      return { broadcastId, streamId, status: 'ready', reused: false };
+      return { broadcastId, streamId, status: 'ready', reused: false, ...ingest };
     });
     res.json(result);
   }),

@@ -24,7 +24,6 @@ import { canAddDestination, type PlanTier } from '../services/stripe';
 import {
   initiateOAuth,
   getChannels,
-  getStreamKey,
   type AccountChannel,
   type OAuthPlatform as OAuthServicePlatform,
 } from '../services/oauthService';
@@ -139,7 +138,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
   const [showYouTubePicker, setShowYouTubePicker] = useState(false);
   const [youtubeChannels, setYouTubeChannels] = useState<AccountChannel[]>([]);
   const [youtubeChannelsLoading, setYouTubeChannelsLoading] = useState(false);
-  const [youtubeSelectionPending, setYouTubeSelectionPending] = useState<string | null>(null);
+  const [youtubeVisibility, setYouTubeVisibility] = useState<Destination['youtubeVisibility']>('unlisted');
   const [youtubePickerError, setYouTubePickerError] = useState<string | null>(null);
   // Facebook Page picker
   const [showFacebookPicker, setShowFacebookPicker] = useState(false);
@@ -147,9 +146,6 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
     { id: string; name: string; fanCount: number; pictureUrl: string | null }[]
   >([]);
   const [facebookPagesLoading, setFacebookPagesLoading] = useState(false);
-  const [facebookPageSelectionPending, setFacebookPageSelectionPending] = useState<string | null>(
-    null,
-  );
   const [facebookPickerError, setFacebookPickerError] = useState<string | null>(null);
   // TikTok manual RTMP key entry
   const [showTikTokManualEntry, setShowTikTokManualEntry] = useState(false);
@@ -372,9 +368,13 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
         clearPendingConnect();
         // Move directly from account connection to selecting a real destination.
         if (platform === 'youtube') {
-          setTimeout(() => openYouTubeChannelPicker(), 500);
+          void openYouTubeChannelPicker();
         } else if (platform === 'facebook') {
-          setTimeout(() => openFacebookPagePicker(), 500);
+          void openFacebookPagePicker();
+        } else if (platform === 'twitch') {
+          addTwitchDestination();
+        } else {
+          setShowTikTokManualEntry(true);
         }
       }
     };
@@ -464,53 +464,19 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
     clearPendingConnect();
     if (pending === 'youtube') void openYouTubeChannelPicker();
     else if (pending === 'facebook') void openFacebookPagePicker();
+    else if (pending === 'twitch') addTwitchDestination();
+    else setShowTikTokManualEntry(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, connectedPlatforms]);
 
-  const handleAddFacebookPage = async (pageId: string, pageName: string) => {
-    if (!destinationLimit.allowed) {
-      safeAlert(destinationLimit.message);
-      return;
-    }
-    setFacebookPageSelectionPending(pageId);
-    try {
-      const data = await apiRequest<{
-        streamUrl?: string;
-        serverUrl?: string;
-        streamKey?: string;
-        liveVideoId?: string;
-      }>('/api/destinations/facebook/create-live', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getCurrentSessionToken() ?? ''}` },
-        body: { pageId },
-      });
-      const fallbackParts = data.streamUrl?.match(/^(rtmps?:\/\/[^/]+\/[^/]+)\/(.+)$/);
-      const serverUrl = data.serverUrl || fallbackParts?.[1] || '';
-      const streamKey = data.streamKey || fallbackParts?.[2] || '';
-      if (!serverUrl || !streamKey) {
-        safeAlert(
-          'Facebook did not return a usable RTMPS destination. Ensure the account is eligible for Facebook Live and try again.',
-        );
-        return;
-      }
-      const liveVideoId = data.liveVideoId || undefined;
-
-      handleAddWithLimitCheck({
-        ...createOAuthDestination(Platform.FACEBOOK, {
-          name: `Facebook Live - ${pageName}`,
-          serverUrl,
-          streamKey,
-        }),
-        liveVideoId,
-      });
-      setShowFacebookPicker(false);
-    } catch (err: unknown) {
-      const msg =
-        (err instanceof Error ? err.message : null) ||
-        'Facebook live creation failed. Confirm your account has live streaming permissions.';
-      safeAlert(msg);
-    }
-    setFacebookPageSelectionPending(null);
+  const handleAddFacebookPage = (pageId: string, pageName: string) => {
+    const existing = destinations.some((d) => d.platform === Platform.FACEBOOK && d.oauthTargetId === pageId);
+    if (existing) return safeAlert('This Facebook Page is already a destination.');
+    if (!handleAddWithLimitCheck({
+      ...createOAuthDestination(Platform.FACEBOOK, { name: `Facebook - ${pageName}` }),
+      oauthTargetId: pageId,
+    })) return safeAlert(destinationLimit.message);
+    setShowFacebookPicker(false);
   };
 
   const handleAddTikTokManual = () => {
@@ -522,50 +488,36 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
       safeAlert(destinationLimit.message);
       return;
     }
-    handleAddWithLimitCheck(
-      createOAuthDestination(Platform.TIKTOK, {
+    handleAddWithLimitCheck({
+      ...createOAuthDestination(Platform.TIKTOK, {
         name: 'TikTok LIVE',
         serverUrl: 'rtmp://push.tiktokv.com/live/',
         streamKey: tiktokManualKey.trim(),
       }),
-    );
+      authType: 'manual',
+    });
     setTikTokManualKey('');
     setShowTikTokManualEntry(false);
   };
 
-  const handleAddYouTubeChannel = async (channel: AccountChannel) => {
-    if (!destinationLimit.allowed) {
-      safeAlert(destinationLimit.message);
-      return;
-    }
-
-    setYouTubeSelectionPending(channel.id);
-    const result = await getStreamKey('youtube', channel.id);
-    setYouTubeSelectionPending(null);
-
-    if (result.error) {
-      safeAlert(result.error);
-      return;
-    }
-    if (!result.streamKey || !result.ingestUrl) {
-      safeAlert(
-        'Stream key not available yet. Create or verify a reusable stream in YouTube Studio and try again.',
-      );
-      return;
-    }
-
-    const added = handleAddWithLimitCheck(
-      createOAuthDestination(Platform.YOUTUBE, {
-        name: `YouTube - ${channel.name}`,
-        streamKey: result.streamKey,
-        serverUrl: result.ingestUrl,
-      }),
-    );
-    if (!added) {
-      safeAlert(destinationLimit.message);
-      return;
-    }
+  const handleAddYouTubeChannel = (channel: AccountChannel) => {
+    const existing = destinations.some((d) => d.platform === Platform.YOUTUBE && d.oauthTargetId === channel.id);
+    if (existing) return safeAlert('This YouTube channel is already a destination.');
+    if (!handleAddWithLimitCheck({
+      ...createOAuthDestination(Platform.YOUTUBE, { name: `YouTube - ${channel.name}` }),
+      oauthTargetId: channel.id,
+      youtubeVisibility,
+    })) return safeAlert(destinationLimit.message);
     setShowYouTubePicker(false);
+  };
+
+  const addTwitchDestination = () => {
+    if (destinations.some((d) => d.platform === Platform.TWITCH && d.authType === 'oauth')) {
+      return safeAlert('Your Twitch channel is already a destination.');
+    }
+    if (!handleAddWithLimitCheck(createOAuthDestination(Platform.TWITCH, {
+      name: connectedPlatforms?.twitch?.channelName || 'Twitch channel',
+    }))) safeAlert(destinationLimit.message);
   };
 
   const handleOAuthPrimaryAction = async (option: OAuthOption) => {
@@ -577,34 +529,8 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
         if (isPlatformConnected('youtube')) await openYouTubeChannelPicker();
         else handleConnectOAuth('youtube');
       } else if (option.oauthPlatform === 'twitch') {
-        if (isPlatformConnected('twitch')) {
-          try {
-            const data = await apiRequest<{
-              streamKey?: string;
-              serverUrl?: string;
-              message?: string;
-            }>('/api/destinations/twitch/stream-key', {
-              headers: { Authorization: `Bearer ${getCurrentSessionToken() ?? ''}` },
-            });
-            if (data.streamKey) {
-              onAddDestination(
-                createOAuthDestination(Platform.TWITCH, {
-                  name: 'Twitch Channel',
-                  streamKey: data.streamKey,
-                  serverUrl: data.serverUrl,
-                }),
-              );
-            } else if (data.message) {
-              safeAlert(data.message);
-            }
-          } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : null;
-            safeAlert(
-              msg ||
-                'Twitch stream key retrieval failed. Confirm Twitch OAuth is connected and TWITCH_CLIENT_ID/TWITCH_CLIENT_SECRET are configured server-side.',
-            );
-          }
-        } else handleConnectOAuth('twitch');
+        if (isPlatformConnected('twitch')) addTwitchDestination();
+        else handleConnectOAuth('twitch');
       } else if (option.oauthPlatform === 'facebook') {
         if (isPlatformConnected('facebook')) {
           await openFacebookPagePicker();
@@ -758,7 +684,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
         <section className="mb-4 rounded-lg border border-brand-500/20 bg-dark-900/70 p-3">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-[11px] uppercase tracking-wide text-brand-200 font-semibold">
-              Quick Connect (OAuth)
+              Connect an account
             </h3>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/20 text-green-300 font-semibold">
               Recommended
@@ -928,7 +854,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
         {showYouTubePicker && (
           <div className="bg-gray-800/95 p-3 rounded-lg border border-gray-600 mb-3 animate-fade-in space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-gray-200">SELECT YOUTUBE DESTINATION</h3>
+              <h3 className="text-xs font-semibold text-gray-200">Choose your YouTube channel</h3>
               <button
                 type="button"
                 onClick={() => setShowYouTubePicker(false)}
@@ -937,6 +863,19 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
                 Close
               </button>
             </div>
+
+            <label className="flex items-center gap-2 text-sm text-gray-200">
+              Visibility
+              <select
+                value={youtubeVisibility}
+                onChange={(event) => setYouTubeVisibility(event.target.value as Destination['youtubeVisibility'])}
+                className="rounded border border-gray-700 bg-white px-2 py-1 text-black"
+              >
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+                <option value="private">Private</option>
+              </select>
+            </label>
 
             {youtubeChannelsLoading && <p className="text-xs text-gray-300">Loading channels...</p>}
 
@@ -957,12 +896,11 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
                     onClick={() => {
                       void handleAddYouTubeChannel(channel);
                     }}
-                    disabled={Boolean(youtubeSelectionPending)}
                     className="w-full flex items-center justify-between gap-3 rounded-lg border border-gray-700 bg-dark-900 px-3 py-2 text-left hover:border-brand-500/60 disabled:opacity-60"
                   >
                     <span className="text-sm truncate">{channel.name}</span>
                     <span className="text-[11px] text-brand-300 shrink-0">
-                      {youtubeSelectionPending === channel.id ? 'Adding...' : 'Use channel'}
+                      Use channel
                     </span>
                   </button>
                 ))}
@@ -974,7 +912,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
         {showFacebookPicker && (
           <div className="bg-gray-800/95 p-3 rounded-lg border border-gray-600 mb-3 animate-fade-in space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-gray-200">SELECT FACEBOOK DESTINATION</h3>
+              <h3 className="text-xs font-semibold text-gray-200">Choose your Facebook Page</h3>
               <button
                 type="button"
                 onClick={() => setShowFacebookPicker(false)}
@@ -999,7 +937,6 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
                     onClick={() => {
                       void handleAddFacebookPage(page.id, page.name);
                     }}
-                    disabled={Boolean(facebookPageSelectionPending)}
                     className="w-full flex items-center justify-between gap-3 rounded-lg border border-gray-700 bg-dark-900 px-3 py-2 text-left hover:border-brand-500/60 disabled:opacity-60"
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -1013,7 +950,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
                       <span className="text-sm truncate">{page.name}</span>
                     </div>
                     <span className="text-[11px] text-brand-300 shrink-0">
-                      {facebookPageSelectionPending === page.id ? 'Adding...' : 'Use page'}
+                      Use Page
                     </span>
                   </button>
                 ))}
@@ -1080,7 +1017,7 @@ const DestinationManager: React.FC<DestinationManagerProps> = ({
           <div className="rounded-lg border border-dashed border-gray-700 bg-dark-900/70 p-4 text-center">
             <p className="text-gray-300 text-sm">No destinations connected yet.</p>
             <p className="text-gray-500 text-xs mt-1">
-              Use Quick Connect above or add a manual RTMP destination.
+              Connect a channel or Page above, or add a stream key manually.
             </p>
           </div>
         )}

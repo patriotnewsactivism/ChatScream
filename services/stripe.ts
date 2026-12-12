@@ -44,10 +44,13 @@ export interface PricingPlan {
 
 // Internal IDs preserve backward compatibility with existing subscriptions.
 // Legacy ids (pro / expert / enterprise / business) are grandfathered;
-// new purchasable ids are creator / professional / broadcast.
+// Public Enterprise uses a separate ID from the grandfathered Pro plan.
 export type PlanTier =
   | 'free'
+  | 'starter'
   | 'creator'
+  | 'broadcaster'
+  | 'enterprise-studio'
   | 'professional'
   | 'broadcast'
   | 'pro'

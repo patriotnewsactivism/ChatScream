@@ -11,35 +11,9 @@
  * nowhere else: the landing page, the pricing page and the checkout flow
  * all render from this catalog.
  *
- * Purchasable tiers (item 21 spec). These are PROPOSED launch prices, not
- * a validated profitability forecast:
- *   Free $0 · Creator $9.99 · Professional $19.99 · Broadcast $59.99
- *
- * Legacy tiers (Starter $19 / Creator $39 / Pro $79 / Business $149) are
- * grandfathered: existing subscribers keep their exact entitlements, but
- * the tiers are no longer sold. They stay in this catalog so the webhook,
- * the relay and the quota endpoint keep resolving them; `purchasable`
- * is false and the pricing page never renders them. NOTE the name
- * collision: the legacy $39 tier is also called "Creator". Legacy entries
- * are labelled "Creator (legacy)" etc. so a dashboard never shows two
- * different plans under one name.
- *
- * Metered allowances reuse the only cost-grounded numbers in the repo —
- * the PRICING_MIGRATION_NOTES.md ladder (destinations 3/5/8, cloud hours
- * 2/8/20, storage 25/100/250 GB). No tier promises unlimited cloud
- * resources anywhere: cloud hours and storage are finite on every tier,
- * including Broadcast. The only unlimited allowance is saved scenes
- * (-1): scenes are local metadata with no marginal cloud cost.
- * Local (device-originated) streaming is unlimited on every plan.
- *
- * Stripe price IDs come from the environment, never from this file:
- *   client: VITE_STRIPE_CREATOR_999_PRICE_ID, VITE_STRIPE_PROFESSIONAL_PRICE_ID,
- *           VITE_STRIPE_BROADCAST_PRICE_ID
- *   server: STRIPE_PRICE_CREATOR_999, STRIPE_PRICE_PROFESSIONAL, STRIPE_PRICE_BROADCAST
- * Until they are configured, `resolvePriceId` returns a clearly-marked
- * placeholder (`price_placeholder_*`) on the client and `null` on the
- * server, and checkout refuses the plan. No live Stripe calls, no real
- * price IDs are baked in here.
+ * Monthly launch ladder: Free, Starter, Creator, Broadcaster, Professional,
+ * and Enterprise. Stored IDs and Stripe prices for prior subscribers remain
+ * in the catalog. Published prices need matching Stripe price IDs at deploy.
  */
 
 /**
@@ -102,7 +76,7 @@ const FREE_LIMITS = Object.freeze({
 });
 
 /** @type {PlanTier[]} */
-export const PLAN_TIERS = Object.freeze([
+const existingTiers = [
   Object.freeze({
     id: 'free',
     name: 'Free',
@@ -245,13 +219,13 @@ export const PLAN_TIERS = Object.freeze([
   }),
   Object.freeze({
     id: 'broadcast',
-    name: 'Broadcast',
+    name: 'Broadcast (legacy)',
     description: 'Cloud broadcast, team directing and scheduled channels',
     price: 59.99,
     priceCents: 5999,
     interval: 'month',
-    purchasable: true,
-    legacy: false,
+    purchasable: false,
+    legacy: true,
     stripePriceIdEnv: 'VITE_STRIPE_BROADCAST_PRICE_ID',
     serverPriceIdEnv: 'STRIPE_PRICE_BROADCAST',
     features: [
@@ -482,14 +456,54 @@ export const PLAN_TIERS = Object.freeze([
       hasWatermark: false,
     }),
   }),
+];
+const [freeTier, creatorTier, , broadcastTier] = existingTiers;
+
+/** @type {PlanTier[]} */
+export const PLAN_TIERS = Object.freeze([
+  ...existingTiers,
+  Object.freeze({
+    ...freeTier,
+    id: 'starter',
+    name: 'Starter',
+    description: 'Stream to two destinations with a clean studio',
+    price: 5.99,
+    priceCents: 599,
+    stripePriceIdEnv: 'VITE_STRIPE_STARTER_599_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_STARTER_599',
+    features: ['2 streaming destinations', 'Local recording', '5 saved scenes', 'No watermark', '10 GB DVR storage'],
+    limits: Object.freeze({ ...freeTier.limits, destinations: 2, savedScenes: 5, storageGB: 10, chatScreams: 25 }),
+    flags: Object.freeze({ ...freeTier.flags, multistreaming: true, hasWatermark: false }),
+  }),
+  Object.freeze({
+    ...creatorTier,
+    id: 'broadcaster',
+    name: 'Broadcaster',
+    description: 'Bring on a remote guest and stream to four destinations',
+    price: 14.99,
+    priceCents: 1499,
+    stripePriceIdEnv: 'VITE_STRIPE_BROADCASTER_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_BROADCASTER',
+    features: [
+      '4 streaming destinations', 'Unlimited saved scenes', '1 remote camera',
+      'Custom branding', 'Advanced audio', 'No watermark', '50 GB DVR storage',
+    ],
+    limits: Object.freeze({ ...creatorTier.limits, destinations: 4, remoteCameras: 1, storageGB: 50, chatScreams: 100 }),
+  }),
+  Object.freeze({
+    ...broadcastTier,
+    id: 'enterprise-studio',
+    name: 'Enterprise',
+    purchasable: true,
+    legacy: false,
+    stripePriceIdEnv: 'VITE_STRIPE_ENTERPRISE_STUDIO_PRICE_ID',
+    serverPriceIdEnv: 'STRIPE_PRICE_ENTERPRISE_STUDIO',
+  }),
 ]);
 
 const PLAN_BY_ID = Object.freeze(
   Object.fromEntries(PLAN_TIERS.map((tier) => [tier.id, tier])),
 );
-
-/** No display-name aliases: unknown plan ids fall back to Free, never to a paid tier. */
-const PLAN_ID_ALIASES = Object.freeze({});
 
 /** Prefix marking a Stripe price id that was never configured. */
 export const PLACEHOLDER_PRICE_ID_PREFIX = 'price_placeholder_';
@@ -505,8 +519,7 @@ export const isPlaceholderPriceId = (priceId) =>
 /** Normalize any stored plan value to a known tier id; unknown plans get Free. */
 export const normalizePlanId = (plan) => {
   const key = String(plan || 'free').trim().toLowerCase();
-  if (PLAN_BY_ID[key]) return key;
-  if (PLAN_ID_ALIASES[key]) return PLAN_ID_ALIASES[key];
+  if (Object.hasOwn(PLAN_BY_ID, key)) return key;
   return 'free';
 };
 

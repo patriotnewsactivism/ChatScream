@@ -1,7 +1,8 @@
 // OAuth Service for Social Platform Integration
 // Handles YouTube, Facebook, Twitch, and TikTok OAuth flows.
 
-import { buildApiUrl } from './apiClient';
+import { apiRequest, buildApiUrl } from './apiClient';
+import { Platform, type Destination } from '../types';
 import { getCurrentSessionToken, getOAuthPublicConfig } from './backend';
 import {
   CANONICAL_FRONTEND_CALLBACK,
@@ -191,6 +192,7 @@ export const getAuthorizationUrl = async (
   userId: string,
 ): Promise<string> => {
   const config = await getOAuthConfig(platform);
+  if (!config.clientId) throw new Error(`${platform} account connections are unavailable.`);
   const state = createOAuthState(platform, userId);
 
   if (platform === 'tiktok') {
@@ -209,15 +211,18 @@ export const getAuthorizationUrl = async (
     redirect_uri: config.redirectUri,
     response_type: 'code',
     state,
-    access_type: 'offline',
-    prompt: 'consent',
   });
 
   if (config.scopes.length > 0) {
-    params.set('scope', config.scopes.join(' '));
+    params.set('scope', config.scopes.join(platform === 'facebook' ? ',' : ' '));
   }
 
-  if (platform === 'youtube') params.set('include_granted_scopes', 'true');
+  if (platform === 'youtube') {
+    params.set('include_granted_scopes', 'true');
+    params.set('access_type', 'offline');
+    params.set('prompt', 'consent');
+  }
+  if (platform === 'facebook') params.set('auth_type', 'rerequest');
   if (platform === 'twitch') params.set('force_verify', 'true');
 
   return `${config.authorizationEndpoint}?${params.toString()}`;
@@ -381,7 +386,8 @@ export const getStreamKey = async (
  */
 export const prepareYouTubeBroadcast = async (
   title?: string,
-): Promise<{ broadcastId?: string; streamId?: string; status?: string; error?: string }> => {
+  options?: { channelId?: string; privacyStatus?: Destination['youtubeVisibility'] },
+): Promise<{ broadcastId?: string; streamId?: string; status?: string; streamKey?: string; ingestUrl?: string; error?: string }> => {
   try {
     const authHeader = getAuthorizationHeader();
     if (!authHeader) return { error: 'You must be signed in to prepare a YouTube broadcast.' };
@@ -389,17 +395,80 @@ export const prepareYouTubeBroadcast = async (
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: authHeader },
       credentials: 'include',
-      body: JSON.stringify(title ? { title } : {}),
+      body: JSON.stringify({ title, ...options }),
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       return { error: error.message || 'Failed to prepare YouTube broadcast' };
     }
     const data = await response.json();
-    return { broadcastId: data.broadcastId, streamId: data.streamId, status: data.status };
+    return {
+      broadcastId: data.broadcastId, streamId: data.streamId, status: data.status,
+      streamKey: data.streamKey, ingestUrl: data.ingestUrl,
+    };
   } catch (error) {
     console.error('Prepare YouTube broadcast error:', error);
     return { error: 'Failed to prepare YouTube broadcast' };
+  }
+};
+
+/** Resolve fresh ingest credentials only when the creator starts the broadcast. */
+export const prepareConnectedDestination = async (destination: Destination): Promise<Destination> => {
+  if (destination.authType !== 'oauth' || !destination.isEnabled) return destination;
+  const token = getCurrentSessionToken() ?? undefined;
+  if (destination.platform === Platform.YOUTUBE) {
+    const result = await prepareYouTubeBroadcast(undefined, {
+      channelId: destination.oauthTargetId,
+      privacyStatus: destination.youtubeVisibility,
+    });
+    if (result.error || !result.streamKey || !result.ingestUrl) {
+      throw new Error(result.error || 'YouTube did not return stream credentials.');
+    }
+    return { ...destination, streamKey: result.streamKey, serverUrl: result.ingestUrl };
+  }
+  if (destination.platform === Platform.FACEBOOK && destination.oauthTargetId) {
+    const result = await apiRequest<{ streamKey: string; serverUrl: string; liveVideoId: string }>(
+      buildApiUrl('/api/destinations/facebook/create-live'),
+      { method: 'POST', token, body: { pageId: destination.oauthTargetId } },
+    );
+    return { ...destination, ...result };
+  }
+  if (destination.platform === Platform.TWITCH) {
+    const result = await apiRequest<{ streamKey: string; serverUrl: string }>('/api/destinations/twitch/stream-key', { token });
+    return { ...destination, ...result };
+  }
+  return destination;
+};
+
+const savedDestinationsKey = (userId: string) => `chatscream.studio.oauth-destinations.${userId}`;
+
+export const readSavedOAuthDestinations = (userId: string): Destination[] => {
+  try {
+    const items: unknown = JSON.parse(localStorage.getItem(savedDestinationsKey(userId)) || '[]');
+    if (!Array.isArray(items)) return [];
+    return items.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' &&
+      (item.platform === Platform.TWITCH || (
+        [Platform.YOUTUBE, Platform.FACEBOOK].includes(item.platform) && typeof item.oauthTargetId === 'string'
+      )))
+      .map(({ id, name, platform, oauthTargetId, youtubeVisibility, isEnabled }) => ({
+        id, name, platform, oauthTargetId, youtubeVisibility, isEnabled: isEnabled === true,
+        authType: 'oauth', streamKey: 'oauth-linked', status: 'offline',
+      }));
+  } catch {
+    return [];
+  }
+};
+
+export const saveOAuthDestinations = (userId: string, destinations: Destination[]): void => {
+  const targets = destinations.filter((item) => item.authType === 'oauth' && (
+    item.platform === Platform.TWITCH || Boolean(item.oauthTargetId)
+  )).map(({ id, name, platform, oauthTargetId, youtubeVisibility, isEnabled }) => ({
+    id, name, platform, oauthTargetId, youtubeVisibility, isEnabled,
+  }));
+  try {
+    localStorage.setItem(savedDestinationsKey(userId), JSON.stringify(targets));
+  } catch {
+    // Destinations remain available for the current studio session.
   }
 };
 

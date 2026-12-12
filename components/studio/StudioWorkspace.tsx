@@ -22,6 +22,7 @@ import VideoTransportBar from '../VideoTransportBar';
 import { Bookmark, ChevronDown, ChevronUp, Circle, Layers, Mic, MicOff, Monitor, Pause, Scissors, SplitSquareVertical, Subtitles, Users, Video, VideoOff, Zap } from 'lucide-react';
 
 export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
+<<<<<<< Updated upstream
   // Which AI role's detail is open in the consolidated talent panel.
   const [talentRole, setTalentRole] = useState<AITalentRole>('cohost');
   const { setMode, isAdvanced, toggleMode } = useStudioMode();
@@ -83,6 +84,53 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
                 onInterviewToggle: setAvatarInterviewMode,
                 interviewGuestName,
               }}
+=======
+  const { activeAudioId, activeBackgroundId, activeBackgroundUrl, activeCitationId, activeFormat, activeImageUrl, activeScene, activeScream, activeVideoId, activeVideoUrl, aiModeratorAvailable, aiModeratorConfig, aiModeratorSaving, aiModeratorUsage, appState, assets, attachSoundboardStream, audienceMonitorEnabled, branding, cameraStream, canvasRef, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, clipBufferRef, detachSoundboardChannel, director, duckingEnabled, engineGraphics, evidenceMarkers, journalismWorkspace, streamTranscript, navigate, aiProducer, avatarPersonas, avatarLoading, avatarError, activeAvatars, avatarLayout, setAvatarLayout, avatarScriptText, setAvatarScriptText, avatarInterviewMode, setAvatarInterviewMode, handleSelectAvatar, handleRemoveAvatar, handleCueAvatar, handleAvatarAudioChange, handleSendAvatarScript, interviewGuestName, flipCamera, graphicsState, guestConnections, guestLevels, guestMuted, guestRoomId, guestVolumes, handleActivateCitation, handleBroadcast, handleDirectorCommand, handleScreamApprove, handleScreamModeChange, handleScreamMuteToggle, handleScreamReject, isMicMuted, isMirrored, isMobile, layout, levels, localRecording, micVolume, multiviewEnabled, musicMuted, musicSolo, musicVolume, openGuestInvite, previewCanvasRef, previewSourceId, programScene, programSourceId, replayBufferSeconds, resourceGuard, rtmpSenderRef, rundown, saveAIModeratorSettings, saveClip, saveReplayClip, sceneLibrary, sceneVideoLevel, screamQueue, screenMuted, screenSolo, screenStream, screenVolume, sessionToken, setActiveBackgroundId, setActiveBackgroundUrl, setActiveFormat, setActiveVideoId, setActiveVideoUrl, setAiModeratorConfig, setCaptionGraphics, setChromaKey, setDuckingEnabled, setEngineGraphics, setGraphicsState, setGuestChannelMuted, setGuestChannelVolume, setGuestMuted, setGuestVolumes, setIsMicMuted, setLayout, setMicVolume, setMobileTip, setMultiviewEnabled, setMusicMuted, setMusicSolo, setMusicVolume, setPreviewSourceId, setReplayBufferSeconds, setScreenMuted, setScreenSolo, setScreenVolume, setShowMobileDrawer, setShowScreamDemo, setVideoMuted, setVideoSolo, setVideoVolume, showMobileDrawer, stage, toggleAudienceMonitor, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoMuted, videoSolo, videoVolume } = props;
+  return (
+    <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
+      {!isMobile && (
+        <div className="w-64 border-r border-gray-800 p-4 overflow-y-auto space-y-4">
+          <SceneSelector
+            scenes={sceneLibrary.scenes}
+            activeSceneId={activeScene?.id || null}
+            onSceneSelect={(scene) => sceneLibrary.setActiveScene(scene ? scene.id : null)}
+            cameraStream={cameraStream}
+            screenStream={screenStream}
+            onAddScene={() => {
+              const added = sceneLibrary.addScene();
+              sceneLibrary.setActiveScene(added.id);
+            }}
+            onDuplicateScene={(id) => {
+              const copy = sceneLibrary.duplicateScene(id);
+              if (copy) sceneLibrary.setActiveScene(copy.id);
+            }}
+            onRenameScene={sceneLibrary.renameScene}
+            onDeleteScene={sceneLibrary.deleteScene}
+            onMoveScene={sceneLibrary.moveScene}
+            onResetScenes={() => {
+              // resetScenes clears the active scene as part of the reset.
+              sceneLibrary.resetScenes();
+            }}
+          />
+          <details className="group border-t border-gray-800 pt-3">
+            <summary className="cursor-pointer py-2 text-sm font-medium text-gray-300">Production tools</summary>
+            <div className="space-y-4">
+          {/* Graphics panel on desktop sidebar */}
+          <div className="border-t border-gray-700 pt-3">
+            <GraphicsOverlay state={graphicsState} onChange={setGraphicsState} engineState={engineGraphics} onEngineChange={setEngineGraphics} />
+          </div>
+          {/* Evidence Markers */}
+          <div className="border-t border-gray-700 pt-3">
+            <EvidenceMarkerPanel
+              markers={evidenceMarkers.markers}
+              quickLabels={evidenceMarkers.quickMarkerLabels}
+              streamDuration={appState.streamDuration}
+              isStreaming={appState.isStreaming}
+              onAddMarker={evidenceMarkers.addMarker}
+              onRemoveMarker={evidenceMarkers.removeMarker}
+              onClearMarkers={evidenceMarkers.clearMarkers}
+              onExportLog={evidenceMarkers.exportLog}
+>>>>>>> Stashed changes
             />
 
             {/* Stage: what is on screen */}
@@ -93,6 +141,7 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
               icon={<Layers size={13} />}
               defaultOpen
             >
+<<<<<<< Updated upstream
               <SceneSelector
                 scenes={sceneLibrary.scenes}
                 activeSceneId={activeScene?.id || null}
@@ -182,7 +231,61 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
               />
               <StreamScheduler onGoLive={handleBroadcast} />
             </CollapsibleSection>
+=======
+              Open full journalism workspace →
+            </button>
           </div>
+          {/* Stream Scheduling */}
+          <div className="border-t border-gray-700 pt-3">
+            <StreamScheduler onGoLive={handleBroadcast} />
+          </div>
+          {/* Broadcast Rundown / Playlist */}
+          <div className="border-t border-gray-700 pt-3">
+            <RundownPanel rundown={rundown} scenes={sceneLibrary.scenes} />
+          </div>
+          <div className="border-t border-gray-700 pt-3">
+            <AIModeratorPanel
+              config={aiModeratorConfig}
+              usage={aiModeratorUsage}
+              available={aiModeratorAvailable}
+              saving={aiModeratorSaving}
+              onChange={setAiModeratorConfig}
+              onSave={saveAIModeratorSettings}
+            />
+          </div>
+          {/* AI broadcast producer (item 22): suggestions + manual approval queue */}
+          <div className="border-t border-gray-700 pt-3">
+            <AIProducerPanel
+              suggestions={aiProducer.suggestions}
+              approvals={aiProducer.approvals}
+              settings={aiProducer.settings}
+              provider={aiProducer.provider}
+              onApprove={aiProducer.approve}
+              onReject={aiProducer.reject}
+              onApproveQueued={aiProducer.approveQueued}
+              onRejectQueued={aiProducer.rejectQueued}
+              onUpdateCapability={aiProducer.updateCapability}
+              onSetProviderId={aiProducer.setProviderId}
+            />
+          </div>
+          {/* Chat Screamer director queue (item 20): moderation, mute, intensity */}
+          <div className="border-t border-gray-700 pt-3">
+            <ScreamQueuePanel
+              queue={screamQueue.items}
+              activeAlertId={screamQueue.activeAlert?.id ?? null}
+              muted={screamQueue.muted}
+              mode={screamQueue.mode}
+              intensity={screamQueue.intensity}
+              onApprove={handleScreamApprove}
+              onReject={handleScreamReject}
+              onMuteToggle={handleScreamMuteToggle}
+              onModeChange={handleScreamModeChange}
+              onIntensityChange={screamQueue.setIntensity}
+            />
+>>>>>>> Stashed changes
+          </div>
+            </div>
+          </details>
         </div>
       )}
 
@@ -199,6 +302,39 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = (props) => {
           }}
         />
 
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">{appState.isStreaming ? 'On air' : 'Stream preview'}</h2>
+          <span className="text-xs text-gray-400">{programScene?.name ?? 'Manual layout'}</span>
+        </div>
+        <details className="rounded-lg border border-gray-800 bg-dark-900">
+          <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-gray-100">
+            AI anchors {activeAvatars.some((avatar) => avatar.connected) && <span className="ml-2 text-xs text-sky-300">Connected</span>}
+          </summary>
+          <AvatarStudioPanel
+            personas={[...avatarPersonas]}
+            activeAvatars={activeAvatars}
+            providerStatus={avatarPersonas.length ? 'configured' : 'not-configured'}
+            providerName="Anam"
+            loading={avatarLoading}
+            error={avatarError}
+            programAvatarIds={programScene?.sources.flatMap((source) =>
+              source.type === 'avatar' && source.isVisible && source.deviceId
+                ? [source.deviceId.slice('avatar:'.length)] : [],
+            ) ?? []}
+            layout={avatarLayout}
+            onLayoutChange={setAvatarLayout}
+            onSelectAvatar={handleSelectAvatar}
+            onRemoveAvatar={handleRemoveAvatar}
+            onCueAvatar={handleCueAvatar}
+            onAudioChange={handleAvatarAudioChange}
+            scriptText={avatarScriptText}
+            onScriptChange={setAvatarScriptText}
+            onSendScript={handleSendAvatarScript}
+            interviewMode={avatarInterviewMode}
+            onInterviewToggle={setAvatarInterviewMode}
+            interviewGuestName={interviewGuestName}
+          />
+        </details>
         {stage}
 
         {/* Professional production tools. Open for experts, and a one-line

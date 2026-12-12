@@ -139,8 +139,11 @@ const SceneThumbnail: React.FC<SceneThumbnailProps> = ({
             ctx.fillRect(x, y, dw, dh);
           }
         } else if (s.type === 'text') {
-          ctx.fillStyle = 'rgba(249,115,22,0.85)';
-          ctx.fillRect(x, y + dh * 0.35, dw, Math.max(2, dh * 0.3));
+          ctx.fillStyle = '#f1f5f9';
+          ctx.font = `${Math.max(7, dh)}px sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(s.name ?? 'Scene Text', x, y + dh, dw);
         } else {
           ctx.fillStyle = '#374151';
           ctx.fillRect(x, y, dw, dh);

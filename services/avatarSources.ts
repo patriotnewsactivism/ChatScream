@@ -21,6 +21,7 @@ import type {
   AvatarPersona,
   AvatarProviderId,
   AvatarSourceConfig,
+  Scene,
   SceneSource,
 } from '../types';
 import { parseTeleprompterScript, postTeleprompterCommand } from './teleprompter';
@@ -219,13 +220,14 @@ export function validateLiveKitFeedDescriptor(
  * - `grid`: up to four anchors, 2x2; extra anchors overflow to a second
  *   row of the same cell size and are still inside the canvas.
  */
-export type VirtualStudioLayoutId = 'solo' | 'duo' | 'interview' | 'grid';
+export type VirtualStudioLayoutId = 'corner' | 'solo' | 'duo' | 'interview' | 'grid';
 
 export const VIRTUAL_STUDIO_LAYOUTS: readonly {
   id: VirtualStudioLayoutId;
   label: string;
   description: string;
 }[] = [
+  { id: 'corner', label: 'Corner', description: 'Keep your scene full size and add the anchor in a corner.' },
   { id: 'solo', label: 'Solo anchor', description: 'One avatar, full frame.' },
   { id: 'duo', label: 'Two anchors', description: 'Two avatars side by side.' },
   { id: 'interview', label: 'Interview', description: 'Avatar left, guest right, side by side.' },
@@ -259,6 +261,10 @@ export function virtualStudioLayoutRects(
     height: Math.round(h * scaleY),
   });
   switch (layout) {
+    case 'corner':
+      return Array.from({ length: Math.min(count, 4) }, (_, index) =>
+        rect(28 + index * 306, 508, 286, 161),
+      );
     case 'solo':
       return [rect(0, 0, 1280, 720)];
     case 'duo':
@@ -299,6 +305,47 @@ export function placeAvatarsInScene(
   return sources.map((source, i) =>
     rects[i] ? { ...source, ...rects[i] } : source,
   );
+}
+
+/** Compose the live anchor layer on top of the selected scene for this session. */
+export function buildAnchorProgram(
+  scene: Scene | null,
+  anchors: { persona: AvatarPersona; connected: boolean; speaking: boolean }[],
+  layout: VirtualStudioLayoutId,
+  guest?: { id: string; displayName: string },
+): Scene | null {
+  const ready = anchors.filter((anchor) => anchor.connected);
+  if (!ready.length) return scene;
+
+  const lead = ready.find((anchor) => anchor.speaking) ?? ready[0];
+  const showGuest = layout === 'interview' && Boolean(guest);
+  const effectiveLayout = layout === 'corner' && scene ? 'corner'
+    : showGuest ? 'interview'
+    : ready.length === 1 || layout === 'solo' || layout === 'interview' ? 'solo'
+    : layout === 'corner' ? 'duo' : layout;
+  const selected = effectiveLayout === 'solo' || showGuest ? [lead] : ready;
+  const base = effectiveLayout === 'corner'
+    ? (scene?.sources ?? []).filter((source) => source.type !== 'avatar' || !ready.some(
+      ({ persona }) => source.deviceId === avatarSourceId(persona.id),
+    ))
+    : [];
+  const zIndex = base.reduce((highest, source) => Math.max(highest, source.zIndex), 0) + 1;
+  const rects = virtualStudioLayoutRects(effectiveLayout, selected.length + Number(showGuest));
+  const anchorSources = selected.slice(0, rects.length).map(({ persona }, index) => ({
+    ...createAvatarSceneSource(persona, rects[index], { provider: 'anam', transport: 'webrtc' }, zIndex + index),
+    id: avatarSourceId(persona.id),
+  }));
+  const guestSource: SceneSource[] = showGuest && guest ? [{
+    ...rects[1], id: `guest:${guest.id}`, deviceId: `guest:${guest.id}`, type: 'guest',
+    name: guest.displayName, zIndex: zIndex + 1, opacity: 1, isVisible: true,
+  }] : [];
+
+  return {
+    id: scene?.id ?? 'studio-anchors',
+    name: scene?.name ?? 'AI anchors',
+    transition: scene?.transition,
+    sources: [...base, ...anchorSources, ...guestSource],
+  };
 }
 
 // ── Script feed (teleprompter) ───────────────────────────────────────────

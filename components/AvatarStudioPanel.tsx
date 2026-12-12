@@ -50,6 +50,9 @@ export interface AvatarStudioPanelProps {
   providerStatus: 'configured' | 'not-configured' | 'mock';
   /** Name of the provider behind `configured` (e.g. `Anam`). */
   providerName?: string;
+  loading?: boolean;
+  error?: string;
+  programAvatarIds?: string[];
   /** Current virtual-studio layout. */
   layout: VirtualStudioLayoutId;
   onLayoutChange: (layout: VirtualStudioLayoutId) => void;
@@ -81,6 +84,9 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
     activeAvatars,
     providerStatus,
     providerName,
+    loading,
+    error,
+    programAvatarIds,
     layout,
     onLayoutChange,
     onSelectAvatar,
@@ -112,23 +118,22 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
     onCueAvatar(personaId);
   };
 
-  const providerNote =
-    providerStatus === 'not-configured'
-      ? `Avatar provider ${providerName ?? ''} is not configured — avatars run on the mock feed until the operator configures a session endpoint.`.replace('  ', ' ')
-      : providerStatus === 'mock'
-        ? 'Running on the mock avatar feed — no provider configured.'
-        : `Avatar provider ${providerName ?? 'configured'} is connected.`;
+  const providerNote = loading ? 'Checking anchor availability...' :
+    providerStatus === 'not-configured' ? 'Ask your studio admin to enable Anam anchors.' :
+    providerStatus === 'mock' ? 'Demo avatar feed' :
+    `Choose an anchor to put their video and audio in the stream preview. Powered by ${providerName ?? 'Anam'}.`;
 
   return (
     <section aria-label="Virtual anchors" data-testid="avatar-studio-panel" className="bg-dark-800 border border-gray-700 rounded-lg p-4 space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-          <Users size={16} /> Virtual Anchors
+          <Users size={16} /> Anchor controls
         </h2>
         <span className="text-xs text-gray-400" data-testid="avatar-provider-status">{providerNote}</span>
       </div>
 
-      {/* Avatar source picker */}
+      {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+      {personas.length > 0 && (
       <div>
         <p className="text-xs font-medium text-gray-300 mb-2">Add anchor</p>
         <div className="flex flex-wrap gap-2">
@@ -162,10 +167,12 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
         </div>
       </div>
 
+      )}
+
       {/* Active avatars: switching + per-avatar audio */}
       {activeAvatars.length > 0 && (
         <div>
-          <p className="text-xs font-medium text-gray-300 mb-2">On stage ({activeAvatars.length})</p>
+          <p className="text-xs font-medium text-gray-300 mb-2">Connected and connecting</p>
           <ul className="space-y-2">
             {activeAvatars.map((avatar) => (
               <li
@@ -184,7 +191,8 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
                 >
                   {avatar.persona.name}
                   <span className="block text-[11px] text-gray-400 font-normal">
-                    {avatar.speaking ? 'Speaking' : avatar.connected ? 'On stage' : 'Feed not connected'}
+                    {!avatar.connected ? 'Connecting...' : programAvatarIds?.includes(avatar.persona.id)
+                      ? 'In stream preview' : programAvatarIds ? 'Off stage' : 'Connected'}
                   </span>
                 </button>
                 {typeof avatar.level === 'number' && (
@@ -274,23 +282,23 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
       {/* Script feed to the teleprompter */}
       <div>
         <label htmlFor="avatar-script" className="text-xs font-medium text-gray-300 mb-2 block">
-          Script for {cued ? cued.persona.name : 'the cued avatar'} (teleprompter)
+          Script for {cued ? cued.persona.name : 'the cued avatar'}
         </label>
         <textarea
           id="avatar-script"
           value={scriptText}
           onChange={(e) => onScriptChange(e.target.value)}
           rows={3}
-          placeholder="Write the avatar's lines, one cue per line…"
+          placeholder="Type what the anchor should say."
           className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-sm text-white placeholder-gray-500"
         />
         <button
           type="button"
-          disabled={!cued || scriptText.trim().length === 0}
+          disabled={!cued || !cued.connected || scriptText.trim().length === 0 || Boolean(programAvatarIds && !programAvatarIds.includes(cued.persona.id))}
           onClick={() => cued && onSendScript(cued.persona.id, scriptText)}
           className="mt-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-brand-600 text-white disabled:opacity-40 disabled:cursor-not-allowed hover:bg-brand-500"
         >
-          Send script to teleprompter
+          Read script aloud
         </button>
       </div>
 

@@ -35,6 +35,8 @@ export interface Destination {
   serverUrl?: string;
   authType: 'manual' | 'oauth';
   oauthTokenId?: string;
+  oauthTargetId?: string;
+  youtubeVisibility?: 'unlisted' | 'public' | 'private';
   isEnabled: boolean;
   status: 'offline' | 'connecting' | 'live' | 'error';
   liveChatId?: string;

@@ -1,3 +1,7 @@
+import { buildApiUrl } from './apiClient';
+import { getCurrentSessionToken } from './backend';
+import type { AnamClient } from '@anam-ai/js-sdk';
+
 /**
  * Avatar provider adapters (ChatScream Assembly Bible Phase 6, item 23:
  * virtual anchors and AI avatars).
@@ -78,6 +82,7 @@ export interface AvatarConnectOptions {
   roomName?: string;
   /** Provider-side avatar id override for this connect. */
   avatarId?: string;
+  onDisconnect?: () => void;
 }
 
 export interface AvatarProvider {
@@ -238,6 +243,7 @@ export class AnamAvatarProvider implements AvatarProvider {
   private readonly authToken: string;
   private readonly sessionEndpoint?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly clients = new WeakMap<AvatarSession, AnamClient>();
 
   constructor(config: AnamProviderConfig = {}) {
     this.authToken = String(config.authToken || '').trim();
@@ -258,12 +264,31 @@ export class AnamAvatarProvider implements AvatarProvider {
           'Sign in, or run avatars on the mock feed.',
       );
     }
+<<<<<<< Updated upstream
 
     let payload: AnamSessionResponse;
     try {
       payload = this.sessionEndpoint
         ? await this.mintFromCustomEndpoint(personaId, options)
         : await requestAnamSession(this.authToken, personaId);
+=======
+    const token = getCurrentSessionToken();
+    const endpoint = this.sessionEndpoint.startsWith('/')
+      ? buildApiUrl(this.sessionEndpoint)
+      : this.sessionEndpoint;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(endpoint, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ personaId }),
+        signal: AbortSignal.timeout(15_000),
+      });
+>>>>>>> Stashed changes
     } catch (err) {
       const message = err instanceof Error ? err.message : 'network error';
       // The concurrent-session limit is a recoverable "close an anchor"
@@ -279,6 +304,7 @@ export class AnamAvatarProvider implements AvatarProvider {
         'Anam returned no session token.',
       );
     }
+<<<<<<< Updated upstream
 
     return {
       provider: this.id,
@@ -292,6 +318,63 @@ export class AnamAvatarProvider implements AvatarProvider {
       status: 'degraded',
       connectedAt: nowIso(),
     };
+=======
+    if (!res.ok) {
+      throw new AvatarProviderError(
+        this.id,
+        'connect-failed',
+        `Anam session minting failed: server returned ${res.status}`,
+      );
+    }
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch {
+      throw new AvatarProviderError(this.id, 'connect-failed', 'Anam session minting failed: bad response');
+    }
+    const session = data as Partial<AnamSessionResponse>;
+    if (!session || typeof session.sessionToken !== 'string' || !session.sessionToken) {
+      throw new AvatarProviderError(
+        this.id,
+        'connect-failed',
+        'Anam session minting failed: server returned no session token',
+      );
+    }
+    const { createClient, AnamEvent } = await import('@anam-ai/js-sdk');
+    const client = createClient(session.sessionToken, { disableInputAudio: true });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let connectedSession: AvatarSession | undefined;
+    try {
+      const disconnected = new Promise<never>((_, reject) => {
+        client.addListener(AnamEvent.CONNECTION_CLOSED, () => {
+          if (connectedSession?.status === 'connected') {
+            this.disconnect(connectedSession);
+            options?.onDisconnect?.();
+          } else if (!connectedSession) {
+            reject(new Error('Anam disconnected while opening the media feed.'));
+          }
+        });
+        timeout = setTimeout(() => reject(new Error('Timed out waiting for anchor video and audio.')), 25_000);
+      });
+      const streams = await Promise.race([client.stream(), disconnected]);
+      const stream = new MediaStream([...new Set(streams.flatMap((feed) => feed.getTracks()))]);
+      if (!stream.getVideoTracks().length || !stream.getAudioTracks().length) {
+        throw new Error('Anam did not provide both video and audio.');
+      }
+      connectedSession = {
+        provider: this.id, personaId, stream, hasMedia: true, status: 'connected', connectedAt: nowIso(),
+      };
+      this.clients.set(connectedSession, client);
+      return connectedSession;
+    } catch (error) {
+      void client.stopStreaming().catch(() => {});
+      throw new AvatarProviderError(
+        this.id, 'connect-failed', error instanceof Error ? error.message : 'Anam could not connect.',
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+>>>>>>> Stashed changes
   }
 
   private async mintFromCustomEndpoint(
@@ -323,11 +406,24 @@ export class AnamAvatarProvider implements AvatarProvider {
     // sessions per organisation, so taking an anchor off stage frees its
     // slot as soon as the session is dropped here.
     session.status = 'ended';
+    session.stream?.getTracks().forEach((track) => track.stop());
+    const client = this.clients.get(session);
+    this.clients.delete(session);
+    void client?.stopStreaming().catch(() => {});
   }
 
+<<<<<<< Updated upstream
   async speak(_session: AvatarSession, _text: string): Promise<void> {
     // Speaking goes through the Anam session's own WebRTC channel once
     // media is attached; the teleprompter remains the script of record.
+=======
+  async speak(session: AvatarSession, text: string): Promise<void> {
+    const client = this.clients.get(session);
+    if (!client || session.status !== 'connected') {
+      throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sending a script.');
+    }
+    await client.talk(text);
+>>>>>>> Stashed changes
   }
 }
 

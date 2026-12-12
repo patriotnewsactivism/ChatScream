@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { FlipHorizontal2, Layers, Mic, MicOff, Monitor, Scale, Scissors, Subtitles, Users, Video, VideoOff, Zap } from 'lucide-react';
 
 export const StudioStage: FC<StudioStageProps> = (props) => {
-  const { activeAudioId, activeBackgroundUrl, activeCitation, activeImageUrl, activeScene, activeScream, activeVideoUrl, avatarStreams, assets, branding, cameraStream, canvasFrameRate, canvasRef, canvasResolution, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, cycleCanvasResolution, engineGraphics, flipCamera, graphicsState, guestConnections, guestQuality, guestStage, handleMultiviewTake, isMicMuted, isMirrored, isMobile, layout, multiviewEnabled, openGuestInvite, previewCanvasRef, saveClip, screamQueue, screenStream, setIsMicMuted, setIsMirrored, setShowGuestInvite, setShowScreamDemo, showGuestInvite, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoVolume } = props;
+  const { activeAudioId, activeBackgroundUrl, activeCitation, activeImageUrl, programScene, activeScream, activeVideoUrl, avatarStreams, assets, branding, cameraStream, canvasFrameRate, canvasRef, canvasResolution, caption, captionGraphics, captionsOn, captionsSupported, chromaKey, cycleCanvasResolution, engineGraphics, flipCamera, graphicsState, guestConnections, guestQuality, guestStage, handleMultiviewTake, isMicMuted, isMirrored, isMobile, layout, multiviewEnabled, openGuestInvite, previewCanvasRef, saveClip, screamQueue, screenStream, setIsMicMuted, setIsMirrored, setShowGuestInvite, setShowScreamDemo, showGuestInvite, toggleCamera, toggleCaptions, toggleScreen, userProfile, videoVolume } = props;
   const [guestDrag, setGuestDrag] = useState<GuestDragState | null>(null);
   const guestControls = (
     <>
@@ -28,7 +28,7 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
         takeNonce={guestStage.takeNonce}
         takeTransition={guestStage.transition}
         programLayout={layout}
-        programScene={activeScene || null}
+        programScene={programScene}
         cameraStream={cameraStream}
         screenStream={screenStream}
         activeMediaUrl={activeImageUrl}
@@ -163,7 +163,7 @@ export const StudioStage: FC<StudioStageProps> = (props) => {
         videoVolume={videoVolume}
         branding={branding}
         showWatermark={userProfile?.subscription?.plan === 'free'}
-        activeScene={activeScene}
+        activeScene={programScene}
         activeScream={activeScream}
         nowPlaying={assets.find((a) => a.id === activeAudioId)?.name}
         graphics={graphicsState}

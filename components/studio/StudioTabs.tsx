@@ -1,4 +1,5 @@
 import type { FC } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
 import type { StudioTabsProps } from './studioTypes';
 import BrandingPanel from '../BrandingPanel';
 import CloudBroadcastPanel from '../CloudBroadcastPanel';
@@ -10,6 +11,7 @@ import MusicPlayer from '../MusicPlayer';
 import { Music, Palette, Radio, Trophy, Video, X } from 'lucide-react';
 
 export const StudioTabs: FC<StudioTabsProps> = (props) => {
+  const { refreshProfile } = useAuth();
   const { activeAudioId, activeImageId, activeTab, activeVideoId, appState, assets, branding, destinations, engineGraphics, graphicsState, handleMediaDelete, handleMediaUpload, handleToggleMedia, isMobile, mediaError, mediaTab, musicVolume, setActiveTab, setBranding, setDestinations, setEngineGraphics, setGraphicsState, setMediaError, setMediaTab, setMusicElement, setMusicVolume, setVideoVolume, studioContent, user, userProfile, videoVolume } = props;
   return (
     <>
@@ -57,7 +59,7 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
 
         {/* Tab content */}
         <main aria-label="Studio workspace" className="flex-1 flex flex-col bg-dark-950 overflow-hidden">
-          {activeTab === 'studio' && studioContent}
+          <div className={activeTab === 'studio' ? 'flex min-h-0 flex-1' : 'hidden'}>{studioContent}</div>
 
           {activeTab === 'media' && (
             <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
@@ -144,7 +146,7 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
               />
               <DestinationManager
                 destinations={destinations}
-                onAddDestination={(d) => setDestinations([...destinations, d])}
+                onAddDestination={(d) => setDestinations((current) => [...current, d])}
                 onRemoveDestination={(id) =>
                   setDestinations(destinations.filter((dest) => dest.id !== id))
                 }
@@ -159,6 +161,8 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
                 userId={user?.uid}
                 userPlan={userProfile?.subscription?.plan}
                 userEmail={user?.email}
+                connectedPlatforms={userProfile?.connectedPlatforms}
+                onPlatformConnected={() => void refreshProfile()}
               />
             </div>
           )}
