@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import AuthStatusBanner from '../components/AuthStatusBanner';
-import { getPurchasablePlans, formatPrice } from '../services/stripe';
+import { getPurchasablePlans, formatPrice, getCatalogTier } from '../services/stripe';
 import {
   Play,
   Radio,
@@ -33,6 +33,8 @@ import {
   LogOut,
   Settings,
 } from 'lucide-react';
+
+const freeDestinations = getCatalogTier('free').limits.destinations;
 
 interface LeaderboardEntry {
   rank: number;
@@ -312,7 +314,7 @@ const LandingPage: React.FC = () => {
           </div>
 
           <p className="mt-4 text-xs text-gray-500">
-            No install, no download. Free tier streams to 2 destinations at 720p.
+            No install, no download. Free tier streams to {freeDestinations} {freeDestinations === 1 ? 'destination' : 'destinations'} at 720p.
           </p>
 
           <div className="mt-12 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-gray-500">

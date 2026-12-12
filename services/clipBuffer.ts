@@ -30,6 +30,7 @@ export class ClipBuffer {
   private recorder: MediaRecorder | null = null;
   private chunks: { blob: Blob; ts: number }[] = [];
   private running = false;
+  private rotationTimer: ReturnType<typeof setTimeout> | undefined;
   private bufferSeconds: number;
   private segmentSeconds: number;
 
@@ -63,7 +64,8 @@ export class ClipBuffer {
 
   stop() {
     this.running = false;
-    this.recorder?.stop();
+    clearTimeout(this.rotationTimer);
+    if (this.recorder && this.recorder.state !== 'inactive') this.recorder.stop();
     this.recorder = null;
   }
 
@@ -102,17 +104,26 @@ export class ClipBuffer {
   private record() {
     if (!this.running) return;
 
-    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=h264,aac')
-      ? 'video/webm;codecs=h264,aac'
-      : 'video/webm';
-
-    try {
-      this.recorder = new MediaRecorder(this.stream, { mimeType });
-    } catch {
-      this.recorder = new MediaRecorder(this.stream);
+    let recorder: MediaRecorder | undefined;
+    for (const mimeType of ['video/webm;codecs=vp8,opus', 'video/webm']) {
+      try {
+        if (!MediaRecorder.isTypeSupported(mimeType)) continue;
+        const candidate = new MediaRecorder(this.stream, { mimeType });
+        candidate.start(this.segmentSeconds * 1000);
+        recorder = candidate;
+        break;
+      } catch (error) {
+        console.warn('[ClipBuffer] Could not start replay encoder:', error);
+      }
     }
+    if (!recorder) {
+      this.stop();
+      return;
+    }
+    this.recorder = recorder;
 
-    this.recorder.ondataavailable = (evt) => {
+    recorder.ondataavailable = (evt) => {
+      if (this.recorder !== recorder) return;
       if (evt.data.size > 0) {
         this.chunks.push({ blob: evt.data, ts: Date.now() });
         // Prune old chunks beyond buffer window + 5s margin
@@ -121,17 +132,18 @@ export class ClipBuffer {
       }
     };
 
-    this.recorder.onstop = () => {
-      // Chain into the next recording segment immediately
+    recorder.onerror = () => {
+      if (this.recorder === recorder) this.stop();
+    };
+    recorder.onstop = () => {
+      if (this.recorder !== recorder) return;
+      clearTimeout(this.rotationTimer);
       if (this.running) this.record();
     };
 
-    // Record in short segments so pruning is precise
-    this.recorder.start(this.segmentSeconds * 1000);
-
-    // Stop the segment after the buffer window so the buffer cycles cleanly
-    setTimeout(() => {
-      if (this.recorder?.state === 'recording') this.recorder.stop();
+    // Stop the segment after the buffer window so the buffer cycles cleanly.
+    this.rotationTimer = setTimeout(() => {
+      if (recorder.state === 'recording') recorder.stop();
     }, this.bufferSeconds * 1000);
   }
 }

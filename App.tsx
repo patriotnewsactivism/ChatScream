@@ -311,9 +311,8 @@ const App: FC = () => {
   });
 
   // stream / recording state
-  const [appState, setAppState] = useState<AppState & { streamDuration: number; bitrate: number }>({
+  const [appState, setAppState] = useState<Omit<AppState, 'isRecording'> & { bitrate: number }>({
     isStreaming: false,
-    isRecording: false,
     streamDuration: 0,
     bitrate: 0,
   });
@@ -583,7 +582,7 @@ const App: FC = () => {
   const [recordingQuality, setRecordingQuality] = useState<'auto' | 'high' | 'medium' | 'low'>(
     'auto',
   );
-  const localRecording = useLocalRecording({ quality: recordingQuality }, resourceGuard.level);
+  const localRecording = useLocalRecording({ quality: recordingQuality, onError: setMobileTip }, resourceGuard.level);
   const clipBufferRef = useRef<ClipBuffer | null>(null);
 
   const programScene = useMemo(
@@ -1542,7 +1541,7 @@ const App: FC = () => {
     }
   };
 
-  const toggleRecording = () => {
+  const toggleRecording = async () => {
     if (localRecording.isRecording) {
       setShowRecordingStopConfirm(true);
     } else {
@@ -1553,15 +1552,19 @@ const App: FC = () => {
       }
       // Ensure audio pipeline is initialized
       initAudio();
-      const canvasStream = canvasRef.current?.getStream();
-      if (!canvasStream) return;
-      const tracks = [...canvasStream.getVideoTracks()];
-      if (combinedStream && combinedStream.getAudioTracks().length > 0) {
-        tracks.push(...combinedStream.getAudioTracks());
+      try {
+        const tracks = canvasRef.current?.getStream().getVideoTracks()
+          .filter((track) => track.readyState === 'live') ?? [];
+        if (!tracks.length) {
+          setMobileTip('The Studio preview is not ready to record. Open the Studio tab and try again.');
+          return;
+        }
+        const combined = new MediaStream([...tracks, ...(combinedStream?.getAudioTracks() ?? [])]);
+        await localRecording.startRecording(combined);
+      } catch (error) {
+        console.warn('Could not start local recording:', error);
+        setMobileTip('Could not start recording. Check the Studio preview and try again.');
       }
-      const combined = new MediaStream(tracks);
-      localRecording.startRecording(combined);
-      setAppState((prev) => ({ ...prev, isRecording: true }));
     }
   };
 
@@ -1569,14 +1572,14 @@ const App: FC = () => {
 
   useEffect(() => {
     let interval: any;
-    if (appState.isStreaming || appState.isRecording) {
+    if (appState.isStreaming || localRecording.isRecording) {
       interval = setInterval(
         () => setAppState((prev) => ({ ...prev, streamDuration: prev.streamDuration + 1 })),
         1000,
       );
     }
     return () => clearInterval(interval);
-  }, [appState.isStreaming, appState.isRecording]);
+  }, [appState.isStreaming, localRecording.isRecording]);
 
   // ── PWA: broadcast-live reporting + screen wake lock ─────────────────
   // Reports live state to services/pwa.ts so a service-worker update can
@@ -1586,7 +1589,7 @@ const App: FC = () => {
     setBroadcastLive(appState.isStreaming);
   }, [appState.isStreaming]);
 
-  useWakeLock(appState.isStreaming || appState.isRecording);
+  useWakeLock(appState.isStreaming || localRecording.isRecording);
 
   // Bridge auto-captions into transcript
   useEffect(() => {
@@ -2180,7 +2183,6 @@ const App: FC = () => {
     setActiveVideoId,
     setActiveVideoUrl,
     setAiModeratorConfig,
-    setAppState,
     setBranding,
     setCaptionGraphics,
     setChromaKey,

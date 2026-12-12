@@ -188,8 +188,7 @@ export interface StudioShellProps {
   setBranding: Dispatch<SetStateAction<BrandingSettings>>;
 
   // stream / recording
-  appState: AppState & { streamDuration: number; bitrate: number };
-  setAppState: Dispatch<SetStateAction<AppState & { streamDuration: number; bitrate: number }>>;
+  appState: Omit<AppState, 'isRecording'> & { bitrate: number };
   destinations: Destination[];
   setDestinations: Dispatch<SetStateAction<Destination[]>>;
   broadcastHealth: BroadcastStatus | null;

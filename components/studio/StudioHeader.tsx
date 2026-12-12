@@ -16,7 +16,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
             </div>
             {!isMobile && <h1 className="text-lg font-black tracking-tighter">CHATSCREAM</h1>}
           </div>
-          {(appState.isStreaming || appState.isRecording) && (
+          {(appState.isStreaming || localRecording.isRecording) && (
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-2 px-3 py-1 bg-gray-900/80 border border-gray-700 rounded-full font-mono text-xs">
                 <div
@@ -153,7 +153,7 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
             )}
           </button>
           {/* Recording quality selector */}
-          {!appState.isRecording && (
+          {!localRecording.isRecording && (
             <select
               value={recordingQuality}
               onChange={(e) => setRecordingQuality(e.target.value as typeof recordingQuality)}
@@ -166,19 +166,19 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
               <option value="low">SD</option>
             </select>
           )}
-          {appState.isRecording && localRecording.currentQuality && (
+          {localRecording.isRecording && localRecording.currentQuality && (
             <span className="text-[10px] font-bold text-red-400 uppercase">
               {localRecording.currentQuality}
             </span>
           )}
           <button
             onClick={toggleRecording}
-            className={`p-2 rounded-full border ${appState.isRecording ? 'bg-gray-800 border-red-500 text-red-500' : 'border-gray-600 text-gray-400'}`}
+            className={`p-2 rounded-full border ${localRecording.isRecording ? 'bg-gray-800 border-red-500 text-red-500' : 'border-gray-600 text-gray-400'}`}
             title="Record (R)"
           >
             <Disc
               size={isMobile ? 18 : 20}
-              className={appState.isRecording ? 'animate-pulse' : ''}
+              className={localRecording.isRecording ? 'animate-pulse' : ''}
             />
           </button>
           {!appState.isStreaming && resumeSessionId && (

@@ -29,6 +29,7 @@ interface RecordingConfig {
   segmentDurationMs: number; // chunk length (default 30 000)
   maxDurationMs: number; // hard cap (default 4 hrs)
   mimeType?: string;
+  onError?: (message: string) => void;
 }
 
 interface RecordingState {
@@ -49,28 +50,17 @@ const QUALITY_BITRATES: Record<Exclude<RecordingQuality, 'auto'>, number> = {
   low: 800_000, // 800 kbps
 };
 
-const pickMimeType = (): string | null => {
-  if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
-    return null;
-  }
-  const preferred = [
-    // Prefer MP4 (H.264+AAC) for broad device compatibility
-    'video/mp4;codecs=h264,aac',
-    'video/mp4;codecs=avc1,mp4a.40.2',
-    'video/mp4',
-    // Fall back to WebM (VP9/VP8 + Opus)
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=h264,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  for (const mime of preferred) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
-  }
-  return 'video/webm';
-};
+const RECORDING_MIME_TYPES = [
+  'video/mp4;codecs=h264,aac',
+  'video/mp4;codecs=avc1,mp4a.40.2',
+  'video/mp4',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=h264,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9',
+  'video/webm;codecs=vp8',
+  'video/webm',
+];
 
 export const useLocalRecording = (
   config: Partial<RecordingConfig> = {},
@@ -80,7 +70,8 @@ export const useLocalRecording = (
     quality = 'auto',
     segmentDurationMs = 30_000,
     maxDurationMs = 4 * 60 * 60 * 1000,
-    mimeType = pickMimeType() ?? 'video/webm',
+    mimeType,
+    onError,
   } = config;
 
   const [state, setState] = useState<RecordingState>({
@@ -95,6 +86,7 @@ export const useLocalRecording = (
   });
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const startingRef = useRef(false);
   const sessionRef = useRef<RecordingSession | null>(null);
   const timerRef = useRef<any>(null);
   const startTimeRef = useRef(0);
@@ -172,8 +164,8 @@ export const useLocalRecording = (
   // Pause when device hits red
   useEffect(() => {
     if (!state.isRecording || state.isPaused) return;
-    if (resourceLevel === 'red') {
-      recorderRef.current?.pause();
+    if (resourceLevel === 'red' && recorderRef.current?.state === 'recording') {
+      recorderRef.current.pause();
       setState((prev) => ({ ...prev, isPaused: true }));
     }
   }, [resourceLevel, state.isRecording, state.isPaused]);
@@ -181,113 +173,144 @@ export const useLocalRecording = (
   // Resume when green/yellow
   useEffect(() => {
     if (!state.isRecording || !state.isPaused) return;
-    if (resourceLevel !== 'red') {
-      recorderRef.current?.resume();
+    if (resourceLevel !== 'red' && recorderRef.current?.state === 'paused') {
+      recorderRef.current.resume();
       setState((prev) => ({ ...prev, isPaused: false }));
     }
   }, [resourceLevel, state.isRecording, state.isPaused]);
 
+  const stopRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    clearInterval(timerRef.current);
+    setState((prev) => ({ ...prev, isRecording: false, isPaused: false }));
+  }, []);
+
   // ── Start ────────────────────────────────────────────────────────────────
   const startRecording = useCallback(
     async (stream: MediaStream) => {
-      const effectiveQ: Exclude<RecordingQuality, 'auto'> =
-        quality === 'auto'
-          ? resourceLevel === 'red'
-            ? 'low'
-            : resourceLevel === 'yellow'
-              ? 'medium'
-              : 'high'
-          : quality;
+      if (startingRef.current || recorderRef.current) return;
+      startingRef.current = true;
+      try {
+        const effectiveQ: Exclude<RecordingQuality, 'auto'> =
+          quality === 'auto'
+            ? resourceLevel === 'red'
+              ? 'low'
+              : resourceLevel === 'yellow'
+                ? 'medium'
+                : 'high'
+            : quality;
 
-      const bitrate = QUALITY_BITRATES[effectiveQ];
+        const bitrate = QUALITY_BITRATES[effectiveQ];
 
-      const recorder = new MediaRecorder(stream, {
-        mimeType,
-        videoBitsPerSecond: bitrate,
-      });
+        const candidates = mimeType
+          ? [mimeType]
+          : RECORDING_MIME_TYPES.filter((type) => MediaRecorder.isTypeSupported(type));
+        let recording: { recorder: MediaRecorder; session: RecordingSession } | undefined;
 
-      // Persistent per-recording session: chunks stream to IndexedDB as
-      // they arrive, so a crash mid-recording loses nothing already stored.
-      const session = await recordingChunkStore.createSession(mimeType);
-      sessionRef.current = session;
-      sizeRef.current = 0;
-      chunkCountRef.current = 0;
-
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) {
-          sizeRef.current += e.data.size;
-          chunkCountRef.current += 1;
-          // Fire-and-forget: the store write must never block the encoder.
-          void recordingChunkStore.appendChunk(session.id, e.data).catch((error) => {
-            console.warn('Recording chunk persist failed:', error);
-          });
-          setState((prev) => ({
-            ...prev,
-            chunkCount: chunkCountRef.current,
-            totalSizeMB: +(sizeRef.current / (1024 * 1024)).toFixed(1),
-          }));
-        }
-      };
-
-      recorder.onstop = () => {
-        const finished = sessionRef.current;
-        sessionRef.current = null;
-        clearInterval(timerRef.current);
-        if (!finished) return;
-        const durationSeconds = Math.floor((Date.now() - startTimeRef.current) / 1000);
-        void (async () => {
+        // isTypeSupported is advisory. An encoder can still reject a specific
+        // stream when constructed or started on this device.
+        for (const candidate of candidates) {
+          const session = await recordingChunkStore.createSession(candidate);
           try {
-            await recordingChunkStore.markComplete(finished.id, durationSeconds);
-            await exportRecording(finished);
+            const recorder = new MediaRecorder(stream, {
+              mimeType: candidate,
+              videoBitsPerSecond: bitrate,
+            });
+            recorder.start(segmentDurationMs);
+            recording = { recorder, session };
+            break;
           } catch (error) {
-            console.warn('Recording export failed:', error);
-            await refreshRecoverable();
+            await recordingChunkStore.deleteSession(session.id);
+            if (!(error instanceof DOMException) || error.name !== 'NotSupportedError') throw error;
+            if (mimeType) throw error;
           }
-        })();
-      };
-
-      recorder.start(segmentDurationMs); // timeslice = chunked recording
-      recorderRef.current = recorder;
-      startTimeRef.current = Date.now();
-
-      // Duration timer
-      timerRef.current = setInterval(() => {
-        const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
-        setState((prev) => ({ ...prev, duration: elapsed }));
-
-        // Hard cap
-        if (elapsed * 1000 >= maxDurationMs) {
-          stopRecording();
         }
-      }, 1000);
+        if (!recording) throw new Error('No compatible recording encoder is available.');
+        const { recorder, session } = recording;
 
-      setState({
-        isRecording: true,
-        isPaused: false,
-        isExporting: false,
-        duration: 0,
-        chunkCount: 0,
-        totalSizeMB: 0,
-        currentQuality: effectiveQ,
-        recoverableRecordings: [],
-      });
+        sessionRef.current = session;
+        sizeRef.current = 0;
+        chunkCountRef.current = 0;
+
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) {
+            sizeRef.current += e.data.size;
+            chunkCountRef.current += 1;
+            // Fire-and-forget: the store write must never block the encoder.
+            void recordingChunkStore.appendChunk(session.id, e.data).catch((error) => {
+              console.warn('Recording chunk persist failed:', error);
+            });
+            setState((prev) => ({
+              ...prev,
+              chunkCount: chunkCountRef.current,
+              totalSizeMB: +(sizeRef.current / (1024 * 1024)).toFixed(1),
+            }));
+          }
+        };
+
+        let encoderFailed = false;
+        recorder.onerror = () => {
+          encoderFailed = true;
+          onError?.('Recording stopped because the device encoder failed. Check Studio for a recoverable take.');
+        };
+        recorder.onstop = () => {
+          recorderRef.current = null;
+          sessionRef.current = null;
+          clearInterval(timerRef.current);
+          const durationSeconds = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          const hasChunks = chunkCountRef.current > 0;
+          setState((prev) => ({ ...prev, isRecording: false, isPaused: false }));
+          void (async () => {
+            try {
+              if (!hasChunks) {
+                await recordingChunkStore.deleteSession(session.id);
+                if (!encoderFailed) onError?.('No video was captured. Check the Studio preview and try again.');
+                return;
+              }
+              if (!encoderFailed) {
+                await recordingChunkStore.markComplete(session.id, durationSeconds);
+                await exportRecording(session);
+              } else {
+                await refreshRecoverable();
+              }
+            } catch (error) {
+              console.warn('Recording export failed:', error);
+              await refreshRecoverable();
+            }
+          })();
+        };
+
+        recorderRef.current = recorder;
+        startTimeRef.current = Date.now();
+
+        // Duration timer
+        timerRef.current = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setState((prev) => ({ ...prev, duration: elapsed }));
+
+          // Hard cap
+          if (elapsed * 1000 >= maxDurationMs) {
+            stopRecording();
+          }
+        }, 1000);
+
+        setState({
+          isRecording: true,
+          isPaused: false,
+          isExporting: false,
+          duration: 0,
+          chunkCount: 0,
+          totalSizeMB: 0,
+          currentQuality: effectiveQ,
+          recoverableRecordings: [],
+        });
+      } finally {
+        startingRef.current = false;
+      }
     },
-    [quality, resourceLevel, mimeType, segmentDurationMs, maxDurationMs, exportRecording, refreshRecoverable],
+    [quality, resourceLevel, mimeType, segmentDurationMs, maxDurationMs, exportRecording, refreshRecoverable, stopRecording, onError],
   );
-
-  // ── Stop + Export ────────────────────────────────────────────────────────
-  // The export happens in recorder.onstop, streaming from IndexedDB —
-  // no in-memory Blob is ever assembled for the full recording.
-  const stopRecording = useCallback(() => {
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
-    }
-    recorderRef.current = null;
-    clearInterval(timerRef.current);
-
-    setState((prev) => ({ ...prev, isRecording: false, isPaused: false }));
-  }, []);
 
   // ── Pause / Resume ───────────────────────────────────────────────────────
   const togglePause = useCallback(() => {

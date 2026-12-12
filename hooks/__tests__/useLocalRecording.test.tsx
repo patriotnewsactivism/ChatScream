@@ -130,6 +130,44 @@ describe('useLocalRecording', () => {
     expect(await recordingChunkStore.listSessions()).toHaveLength(0);
   });
 
+  it('falls back when a supported encoder rejects startup and removes the empty attempt', async () => {
+    vi.spyOn(FakeMediaRecorder.prototype, 'start').mockImplementationOnce(() => {
+      throw new DOMException('Encoder unavailable', 'NotSupportedError');
+    });
+    const { result } = renderHook(() => useLocalRecording());
+    await act(async () => {
+      await result.current.startRecording(makeStream());
+    });
+
+    expect(result.current.isRecording).toBe(true);
+    expect(FakeMediaRecorder.instances).toHaveLength(2);
+    expect(await recordingChunkStore.listSessions()).toHaveLength(1);
+
+    await act(async () => {
+      result.current.stopRecording();
+      await flush();
+    });
+    await waitFor(
+      async () => (await recordingChunkStore.listSessions()).length === 0,
+      'empty session to be removed',
+    );
+  });
+
+  it('leaves recording inactive when the requested encoder cannot start', async () => {
+    vi.spyOn(FakeMediaRecorder.prototype, 'start').mockImplementation(() => {
+      throw new DOMException('Encoder unavailable', 'NotSupportedError');
+    });
+    const { result } = renderHook(() => useLocalRecording({ mimeType: 'video/webm' }));
+    await act(async () => {
+      await expect(result.current.startRecording(makeStream())).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+    });
+
+    expect(result.current.isRecording).toBe(false);
+    expect(await recordingChunkStore.listSessions()).toHaveLength(0);
+  });
+
   it('surfaces crash-recovered sessions and can export one', async () => {
     // Simulate a tab that died mid-recording.
     const crashed = await recordingChunkStore.createSession('video/webm');

@@ -4,7 +4,7 @@ import { ConnectionQuality, generateGuestInviteUrl } from '../../services/webrtc
 import { Check, Copy, Disc, FlipHorizontal2, Mic, MicOff, PhoneOff, QrCode, RefreshCw, Signal, UserCheck, UserX, Video, VideoOff, X, Zap } from 'lucide-react';
 
 export const StudioModals: FC<StudioShellProps> = (props) => {
-  const { addGuestToScene, copyGuestInvite, director, guestConnections, guestInvite, guestInviteError, guestInviteQr, guestQuality, guestRemoteCamOff, guestRemoteMicMuted, guestRoomId, guestServiceRef, inviteCopied, localRecording, mobileTip, refreshGuestInvite, screamDemoAmount, screamDemoName, sendGuestControl, setAppState, setGuestRemoteCamOff, setGuestRemoteMicMuted, setScreamDemoAmount, setScreamDemoName, setShowGuestInvite, setShowRecordingStopConfirm, setShowScreamDemo, setWaitingGuests, showGuestInvite, showRecordingStopConfirm, showScreamDemo, triggerScream, waitingGuests } = props;
+  const { addGuestToScene, copyGuestInvite, director, guestConnections, guestInvite, guestInviteError, guestInviteQr, guestQuality, guestRemoteCamOff, guestRemoteMicMuted, guestRoomId, guestServiceRef, inviteCopied, localRecording, mobileTip, refreshGuestInvite, screamDemoAmount, screamDemoName, sendGuestControl, setGuestRemoteCamOff, setGuestRemoteMicMuted, setScreamDemoAmount, setScreamDemoName, setShowGuestInvite, setShowRecordingStopConfirm, setShowScreamDemo, setWaitingGuests, showGuestInvite, showRecordingStopConfirm, showScreamDemo, triggerScream, waitingGuests } = props;
   // ── guest invite modal ─────────────────────────────────────────────────────
   // QR pairing + expiring invite, the waiting room, per-guest connection
   // quality, remote camera controls and "add to scene" (Phase 2, item 9).
@@ -223,7 +223,6 @@ export const StudioModals: FC<StudioShellProps> = (props) => {
           <button
             onClick={() => {
               localRecording.stopRecording();
-              setAppState((prev) => ({ ...prev, isRecording: false }));
               setShowRecordingStopConfirm(false);
             }}
             className="px-4 py-2 text-sm bg-red-600 hover:bg-red-500 text-white rounded-lg font-bold transition-colors"
