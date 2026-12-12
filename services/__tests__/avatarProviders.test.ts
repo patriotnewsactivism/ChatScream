@@ -11,13 +11,19 @@ const sdk = vi.hoisted(() => ({
   stream: vi.fn(),
   talk: vi.fn().mockResolvedValue(undefined),
   stopStreaming: vi.fn().mockResolvedValue(undefined),
-  addListener: vi.fn(),
+  addListener: vi.fn((_event: string, _callback: () => void) => {}),
   addContext: vi.fn(),
+  sendUserMessage: vi.fn(),
 }));
 
 vi.mock('@anam-ai/js-sdk', () => ({
   createClient: () => sdk,
-  AnamEvent: { CONNECTION_CLOSED: 'CONNECTION_CLOSED' },
+  AnamEvent: {
+    CONNECTION_CLOSED: 'CONNECTION_CLOSED',
+    DATA_CHANNEL_OPEN: 'DATA_CHANNEL_OPEN',
+    USER_SPEECH_STARTED: 'USER_SPEECH_STARTED',
+    USER_SPEECH_ENDED: 'USER_SPEECH_ENDED',
+  },
 }));
 
 describe('MockAvatarProvider', () => {
@@ -110,7 +116,9 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
         fetchImpl: fetchImpl as unknown as typeof fetch,
       });
       const inputAudioStream = new MediaStream();
-      const session = await provider.connect('marcus-cole', { inputAudioStream });
+      const onHostSpeech = vi.fn();
+      const session = await provider.connect('marcus-cole', { inputAudioStream, onHostSpeech });
+      const emit = (event: string) => sdk.addListener.mock.calls.find(([name]) => name === event)?.[1]();
       expect(sdk.stream).toHaveBeenCalledWith(inputAudioStream);
       expect(session.stream?.getTracks()).toEqual([video, audio]);
       expect(session.status).toBe('connected');
@@ -120,8 +128,17 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
       );
       await provider.speak(session, 'Welcome back.');
       expect(sdk.talk).toHaveBeenCalledWith('Welcome back.');
-      provider.shareChatContext(session, 'A viewer asked a question.');
+      expect(provider.respondToChat(session, 'Respond aloud.')).toBe(false);
+      emit('DATA_CHANNEL_OPEN');
+      expect(provider.shareChatContext(session, 'A viewer asked a question.')).toBe(true);
       expect(sdk.addContext).toHaveBeenCalledWith('A viewer asked a question.');
+      expect(provider.respondToChat(session, 'Respond aloud.')).toBe(true);
+      expect(sdk.sendUserMessage).toHaveBeenCalledWith('Respond aloud.');
+      emit('USER_SPEECH_STARTED');
+      expect(onHostSpeech).toHaveBeenCalledOnce();
+      expect(provider.respondToChat(session, 'Wait for the host.')).toBe(false);
+      emit('USER_SPEECH_ENDED');
+      expect(provider.respondToChat(session, 'Wait for a pause.')).toBe(false);
       provider.disconnect(session);
       expect(video.stop).toHaveBeenCalledOnce();
       expect(audio.stop).toHaveBeenCalledOnce();

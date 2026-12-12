@@ -56,9 +56,11 @@ export interface AvatarStudioPanelProps {
   conversation?: {
     micAnchorId: string | null;
     micStarting: boolean;
+    micHeard: boolean;
     toggleMicrophone: (personaId: string) => void;
     chatAnchorId: string | null;
-    toggleChat: (personaId: string) => void;
+    autoChatOn: boolean;
+    toggleChat: (personaId: string, mode?: 'context' | 'auto') => void;
   };
   /** Current virtual-studio layout. */
   layout: VirtualStudioLayoutId;
@@ -117,6 +119,8 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
   const cued = activeAvatars.find((a) => a.persona.id === cuedPersonaId) ?? speaking ?? activeAvatars[0] ?? null;
   const micOn = Boolean(cued && conversation?.micAnchorId === cued.persona.id);
   const chatOn = Boolean(cued && conversation?.chatAnchorId === cued.persona.id);
+  const autoChatOn = chatOn && conversation?.autoChatOn;
+  const chatContextOn = chatOn && !autoChatOn;
 
   const handleSelect = (persona: AvatarPersona) => {
     setCuedPersonaId(persona.id);
@@ -281,14 +285,30 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
             </button>
             <button
               type="button"
-              aria-pressed={chatOn}
+              aria-pressed={chatContextOn}
               onClick={() => conversation.toggleChat(cued.persona.id)}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${chatOn ? 'bg-brand-600 text-white' : 'bg-gray-700 text-gray-100'}`}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${chatContextOn ? 'bg-brand-600 text-white' : 'bg-gray-700 text-gray-100'}`}
             >
-              {chatOn ? 'Stop sharing live chat' : 'Share live chat'}
+              {chatContextOn ? 'Stop sharing live chat' : 'Share live chat'}
+            </button>
+            <button
+              type="button"
+              aria-pressed={Boolean(autoChatOn)}
+              onClick={() => conversation.toggleChat(cued.persona.id, 'auto')}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${autoChatOn ? 'bg-brand-600 text-white' : 'bg-gray-700 text-gray-100'}`}
+            >
+              {autoChatOn ? 'Stop spoken chat replies' : 'Auto-answer chat aloud'}
             </button>
           </div>
-          <p className="text-xs text-gray-400">These controls send your mic audio and visible viewer comments to Anam. Ask aloud about the chat when you want the anchor to discuss it.</p>
+          {micOn && !conversation.micStarting && (
+            <p role="status" className="text-xs text-gray-300">
+              {conversation.micHeard ? 'Anam detected your speech.' : 'Anchor mic on. Say something to test it.'}
+            </p>
+          )}
+          <p className="text-xs text-gray-400">
+            These controls send your mic audio and visible public comments with viewer names to Anam.
+            Auto-answer speaks in the show while this anchor is on air.
+          </p>
         </div>
       )}
 

@@ -404,7 +404,7 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages);
+  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages, appState.isStreaming);
   const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
   const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
   const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('corner');
@@ -595,6 +595,14 @@ const App: FC = () => {
     )),
     [avatarStreams, programScene],
   );
+
+  const { setProgramAnchorIds } = anchors;
+  useEffect(() => {
+    setProgramAnchorIds(activeAvatars.filter(({ persona, audio }) =>
+      !audio.isMuted && audio.volume > 0
+      && onProgramAvatarStreams.some((feed) => feed.id === persona.id),
+    ).map(({ persona }) => persona.id));
+  }, [activeAvatars, onProgramAvatarStreams, setProgramAnchorIds]);
 
   // audio pipeline — the mixer's master output (combinedStream) is the
   // audio the broadcast and the local recording consume (see

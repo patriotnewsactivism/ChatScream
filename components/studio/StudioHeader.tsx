@@ -1,11 +1,12 @@
 import type { FC } from 'react';
+import { Link } from 'react-router-dom';
 import type { StudioShellProps } from './studioTypes';
-import { Clapperboard, Disc, LogOut, Palette, Play, Radio, Search, Settings, Square } from 'lucide-react';
+import { Clapperboard, Disc, LayoutDashboard, LogOut, Palette, Play, Radio, Search, Settings, ShieldCheck, Square } from 'lucide-react';
 import { OPEN_PALETTE_EVENT } from './CommandPalette';
 import { useStudioMode } from './studioMode';
 
 export const StudioHeader: FC<StudioShellProps> = (props) => {
-  const { appState, branding, broadcastHealth, destinations, director, formatTime, handleBroadcast, handleRejoinBroadcast, isBroadcastStarting, isMobile, localRecording, logout, recordingQuality, resumeSessionId, setActiveTab, setRecordingQuality, setShowSettingsMenu, showSettingsMenu, streamQuality, toggleRecording, user } = props;
+  const { appState, branding, broadcastHealth, destinations, director, formatTime, handleBroadcast, handleRejoinBroadcast, isBroadcastStarting, isMobile, localRecording, logout, recordingQuality, resumeSessionId, setActiveTab, setRecordingQuality, setShowSettingsMenu, showSettingsMenu, streamQuality, toggleRecording, user, userProfile } = props;
   const { mode, setMode } = useStudioMode();
   return (
       <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 bg-dark-900 sm:px-4 border-b border-gray-800 shrink-0">
@@ -214,6 +215,9 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
           </button>
           <div className="relative">
             <button
+              type="button"
+              aria-label="Studio settings"
+              aria-expanded={showSettingsMenu}
               onClick={() => setShowSettingsMenu((v) => !v)}
               className="w-8 h-8 rounded-full bg-gray-800 flex items-center justify-center text-gray-400 hover:text-white"
             >
@@ -225,6 +229,28 @@ export const StudioHeader: FC<StudioShellProps> = (props) => {
                   <p className="text-xs text-gray-400">Signed in as</p>
                   <p className="text-sm text-white truncate">{user?.email || 'User'}</p>
                 </div>
+                <Link
+                  to="/dashboard"
+                  reloadDocument
+                  target="_blank"
+                  rel="noopener"
+                  onClick={() => setShowSettingsMenu(false)}
+                  className="w-full text-left px-3 py-2 text-sm text-gray-300 hover:bg-gray-700 hover:text-white flex items-center gap-2"
+                >
+                  <LayoutDashboard size={14} /> Dashboard
+                </Link>
+                {userProfile?.role === 'admin' && (
+                  <Link
+                    to="/admin"
+                    reloadDocument
+                    target="_blank"
+                    rel="noopener"
+                    onClick={() => setShowSettingsMenu(false)}
+                    className="w-full text-left px-3 py-2 text-sm text-gray-300 hover:bg-gray-700 hover:text-white flex items-center gap-2"
+                  >
+                    <ShieldCheck size={14} /> Admin Portal
+                  </Link>
+                )}
                 <button
                   onClick={() => {
                     setActiveTab('destinations');

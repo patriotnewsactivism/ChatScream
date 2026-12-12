@@ -321,3 +321,12 @@ export class SourceRegistry {
 
 /** The app-wide singleton. Tests may construct a fresh SourceRegistry to prove persistence. */
 export const sourceRegistry = new SourceRegistry();
+
+/** Use the Studio's dedicated microphone when available, otherwise the camera mic. */
+export function resolveStudioMicrophone(cameraStream: MediaStream | null): MediaStream | null {
+  for (const entry of sourceRegistry.listSources('microphone')) {
+    const stream = sourceRegistry.getLiveStream(entry.id);
+    if (stream?.getAudioTracks().some((track) => track.readyState !== 'ended')) return stream;
+  }
+  return cameraStream;
+}

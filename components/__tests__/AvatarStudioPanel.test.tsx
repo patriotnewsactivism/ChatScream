@@ -91,6 +91,24 @@ describe('AvatarStudioPanel', () => {
     });
   });
 
+  it('offers a separate opt-in for spoken replies and confirms detected mic speech', () => {
+    const conversation = {
+      micAnchorId: 'marcus-cole',
+      micStarting: false,
+      micHeard: true,
+      toggleMicrophone: vi.fn(),
+      chatAnchorId: null,
+      autoChatOn: false,
+      toggleChat: vi.fn(),
+    };
+    render(<AvatarStudioPanel {...baseProps({ conversation })} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Anam detected your speech.');
+    const autoReply = screen.getByRole('button', { name: 'Auto-answer chat aloud' });
+    expect(autoReply).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(autoReply);
+    expect(conversation.toggleChat).toHaveBeenCalledWith('marcus-cole', 'auto');
+  });
+
   it('the script box sends the drafted script to the cued avatar', () => {
     const props = baseProps({ scriptText: 'Welcome back.\nTonight: the record.' });
     render(<AvatarStudioPanel {...props} />);

@@ -49,6 +49,7 @@ export interface AvatarConnectOptions {
   avatarId?: string;
   inputAudioStream?: MediaStream;
   onDisconnect?: () => void;
+  onHostSpeech?: () => void;
 }
 
 /** Keep the Anam input track stable when the host shares or unshares their mic. */
@@ -219,6 +220,13 @@ export interface AnamProviderConfig {
   fetchImpl?: typeof fetch;
 }
 
+interface ConnectedAnamClient {
+  client: AnamClient;
+  dataReady: boolean;
+  hostSpeaking: boolean;
+  lastHostSpeechAt: number;
+}
+
 /** Exchange a short-lived Anam session token for WebRTC video and audio. */
 export class AnamAvatarProvider implements AvatarProvider {
   readonly id = 'anam';
@@ -226,7 +234,7 @@ export class AnamAvatarProvider implements AvatarProvider {
   private readonly authToken: string;
   private readonly sessionEndpoint?: string;
   private readonly fetchImpl: typeof fetch;
-  private readonly clients = new WeakMap<AvatarSession, AnamClient>();
+  private readonly clients = new WeakMap<AvatarSession, ConnectedAnamClient>();
 
   constructor(config: AnamProviderConfig = {}) {
     this.authToken = String(config.authToken || '').trim();
@@ -271,6 +279,20 @@ export class AnamAvatarProvider implements AvatarProvider {
 
     const { createClient, AnamEvent } = await import('@anam-ai/js-sdk');
     const client = createClient(payload.sessionToken, { disableInputAudio: !options?.inputAudioStream });
+    const connection: ConnectedAnamClient = {
+      client, dataReady: false, hostSpeaking: false, lastHostSpeechAt: -Infinity,
+    };
+    client.addListener(AnamEvent.DATA_CHANNEL_OPEN, () => {
+      connection.dataReady = true;
+    });
+    client.addListener(AnamEvent.USER_SPEECH_STARTED, () => {
+      connection.hostSpeaking = true;
+      options?.onHostSpeech?.();
+    });
+    client.addListener(AnamEvent.USER_SPEECH_ENDED, () => {
+      connection.hostSpeaking = false;
+      connection.lastHostSpeechAt = Date.now();
+    });
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let connectedSession: AvatarSession | undefined;
     try {
@@ -293,7 +315,7 @@ export class AnamAvatarProvider implements AvatarProvider {
       connectedSession = {
         provider: this.id, personaId, stream, hasMedia: true, status: 'connected', connectedAt: nowIso(),
       };
-      this.clients.set(connectedSession, client);
+      this.clients.set(connectedSession, connection);
       return connectedSession;
     } catch (error) {
       void client.stopStreaming().catch(() => {});
@@ -335,25 +357,35 @@ export class AnamAvatarProvider implements AvatarProvider {
     // slot as soon as the session is dropped here.
     session.status = 'ended';
     session.stream?.getTracks().forEach((track) => track.stop());
-    const client = this.clients.get(session);
+    const client = this.clients.get(session)?.client;
     this.clients.delete(session);
     void client?.stopStreaming().catch(() => {});
   }
 
   async speak(session: AvatarSession, text: string): Promise<void> {
-    const client = this.clients.get(session);
+    const client = this.clients.get(session)?.client;
     if (!client || session.status !== 'connected') {
       throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sending a script.');
     }
     await client.talk(text);
   }
 
-  shareChatContext(session: AvatarSession, context: string): void {
-    const client = this.clients.get(session);
-    if (!client || session.status !== 'connected') {
-      throw new AvatarProviderError(this.id, 'disconnected', 'Connect the anchor before sharing chat.');
+  shareChatContext(session: AvatarSession, context: string): boolean {
+    const connection = this.clients.get(session);
+    if (session.status !== 'connected' || !connection?.dataReady) return false;
+    connection.client.addContext(context);
+    return true;
+  }
+
+  respondToChat(session: AvatarSession, prompt: string): boolean {
+    const connection = this.clients.get(session);
+    if (session.status !== 'connected' || !connection?.dataReady) return false;
+    // Leave space for the host's turn and the anchor's immediate reply.
+    if (connection.hostSpeaking || Date.now() - connection.lastHostSpeechAt < 8_000) {
+      return false;
     }
-    client.addContext(context);
+    connection.client.sendUserMessage(prompt);
+    return true;
   }
 }
 

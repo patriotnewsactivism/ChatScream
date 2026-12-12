@@ -28,7 +28,7 @@ import {
   AudioMixerEngine,
   type MixerChannelState,
 } from '../services/audioMixer';
-import { sourceRegistry, SCREEN_SOURCE_ID } from '../services/sourceRegistry';
+import { sourceRegistry, SCREEN_SOURCE_ID, resolveStudioMicrophone } from '../services/sourceRegistry';
 
 export interface GuestAudioInput {
   id: string;
@@ -189,15 +189,7 @@ export const useAudioPipeline = (props: AudioPipelineProps) => {
 
   // ── source resolution (registry is the source of truth) ───────────────
 
-  // A dedicated microphone acquired through the registry wins over the
-  // camera's built-in mic; otherwise the camera stream's audio is the mic.
-  const resolveMicStream = useCallback((): MediaStream | null => {
-    for (const entry of sourceRegistry.listSources('microphone')) {
-      const live = sourceRegistry.getLiveStream(entry.id);
-      if (live && live.getAudioTracks().length > 0) return live;
-    }
-    return micStream;
-  }, [micStream]);
+  const resolveMicStream = useCallback(() => resolveStudioMicrophone(micStream), [micStream]);
 
   // Screen audio: the prop stream first, then the registry's live screen
   // share, then the getDisplayMedia interception fallback below.
