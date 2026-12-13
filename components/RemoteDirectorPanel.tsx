@@ -21,7 +21,8 @@ interface RemoteDirectorPanelProps {
   status: RemoteDirectorStatus;
   lastCommand: DirectorCommand | null;
   lastCommandAt: number | null;
-  onTokenIssued: (token: string) => void;
+  invite: { token: string; expiresAt: number } | null;
+  onTokenIssued: (issued: { token: string; hostToken: string; expiresAt: number }) => void;
   onTokenRevoked: () => void;
 }
 
@@ -31,11 +32,11 @@ const RemoteDirectorPanel: React.FC<RemoteDirectorPanelProps> = ({
   status,
   lastCommand,
   lastCommandAt,
+  invite,
   onTokenIssued,
   onTokenRevoked,
 }) => {
-  const [token, setToken] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const { token, expiresAt } = invite ?? {};
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,9 +54,7 @@ const RemoteDirectorPanel: React.FC<RemoteDirectorPanelProps> = ({
     setError(null);
     try {
       const issued = await issueDirectorToken(roomId, sessionToken);
-      setToken(issued.token);
-      setExpiresAt(issued.expiresAt);
-      onTokenIssued(issued.token);
+      onTokenIssued(issued);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not issue a token.');
     } finally {
@@ -69,10 +68,10 @@ const RemoteDirectorPanel: React.FC<RemoteDirectorPanelProps> = ({
     try {
       await revokeDirectorToken(roomId, sessionToken);
     } catch {
-      // Revoke is best-effort; the local link is dead either way.
+      setError('The server did not confirm revocation. Try again.');
+      setBusy(false);
+      return;
     }
-    setToken(null);
-    setExpiresAt(null);
     onTokenRevoked();
     setBusy(false);
   };
@@ -108,9 +107,9 @@ const RemoteDirectorPanel: React.FC<RemoteDirectorPanelProps> = ({
       </div>
 
       <p className="text-xs text-gray-500">
-        A remote device opens the invite link and drives the show — take, scene select,
-        mic, captions, teleprompter, tally. Every command is validated on the studio
-        before it runs. The token expires after 12 hours.
+        Hand off scenes, audio, graphics, media, rundown, replays and the prompter.
+        Only the Studio can start or stop a broadcast. Revoke the link when you are done;
+        it also expires after 12 hours.
       </p>
 
       {error && <p className="text-xs text-red-400">{error}</p>}

@@ -2,8 +2,8 @@ import express from 'express';
 import WebSocket, { WebSocketServer } from 'ws';
 import http from 'node:http';
 import app from './app.js';
-import { verifyDirectorToken } from './directorAuth.js';
-import { forwardCloudCommand } from './commercial/directorCloudBridge.js';
+import { attachDirectorPeer } from './directorRelay.js';
+import { forwardCloudCommand, getDirectorRoomBinding } from './commercial/directorCloudBridge.js';
 import { broadcastStore } from './commercial/broadcastRouter.js';
 import { createBroadcastScheduler } from './commercial/broadcastScheduler.js';
 import {
@@ -62,25 +62,6 @@ const heartbeat = createHeartbeat(wss, { intervalMs: 30_000, missedPongs: 2 });
 // Room map: roomId → Set<WebSocket>
 const signalingRooms = new Map();
 
-// ── Remote-director rooms: roomId → Set<WebSocket> ───────────────────────
-// The studio host and remote director devices share a room. Every socket
-// must present a server-issued director token (?token=) for the room;
-// the relay verifies it and never interprets commands — the studio host
-// validates each command before executing it (services/remoteDirector.ts).
-const directorRooms = new Map();
-
-const getDirectorRoom = (roomId) => {
-  if (!directorRooms.has(roomId)) directorRooms.set(roomId, new Set());
-  return directorRooms.get(roomId);
-};
-
-const broadcastDirector = (roomId, raw, exclude) => {
-  const room = directorRooms.get(roomId);
-  if (!room) return;
-  room.forEach((client) => {
-    if (client !== exclude && client.readyState === 1) client.send(raw);
-  });
-};
 // Streamers join their own scream room to receive real-time donation alerts.
 // The Stripe webhook broadcasts to these rooms when a chat scream is paid.
 const screamRooms = new Map();
@@ -189,38 +170,20 @@ wss.on('connection', (ws, req) => {
   // POST /api/director/token and expires after 12 hours.
   const directorMatch = url.match(/^\/ws\/director\/([^/?]+)/);
   if (directorMatch) {
-    const roomId = directorMatch[1];
-    const uid = verifyDirectorToken(readWsToken(req), roomId);
-    if (!uid) {
-      ws.close(4401, 'Authentication required.');
+    let roomId;
+    try {
+      roomId = decodeURIComponent(directorMatch[1]);
+    } catch {
+      ws.close(4400, 'Invalid Director room.');
       return;
     }
-    const room = getDirectorRoom(roomId);
-    room.add(ws);
-    console.log(`🎬 Director client joined room ${roomId} (${room.size} peers)`);
-
-    ws.on('message', (data) => {
-      // Cloud production (item 15): when this room is bound to a cloud
-      // session, a worker command is forwarded to the worker as well as
-      // relayed to peers. The bridge no-ops for rooms with no cloud
-      // binding and for local-only commands.
-      try {
-        const parsed = JSON.parse(data.toString());
-        if (parsed?.type === 'director:command') {
-          forwardCloudCommand(roomId, parsed.command).catch((error) => {
-            console.error('[Director] Cloud command forward failed:', error?.message || error);
-          });
-        }
-      } catch {
-        // Non-JSON payloads are still relayed verbatim below.
-      }
-      // Relay verbatim; command validation happens on the studio host.
-      broadcastDirector(roomId, data.toString(), ws);
-    });
-
-    ws.on('close', () => {
-      room.delete(ws);
-      if (room.size === 0) directorRooms.delete(roomId);
+    attachDirectorPeer(ws, roomId, readWsToken(req), {
+      onCloudCommand(uid, command) {
+        if (getDirectorRoomBinding(roomId)?.userId !== uid) return;
+        void forwardCloudCommand(roomId, command).catch((error) => {
+          console.error('[Director] Cloud command forward failed:', error?.message || error);
+        });
+      },
     });
     return;
   }

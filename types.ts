@@ -102,6 +102,8 @@ export interface SceneSource {
    * compositor from the source's deviceId (`avatar:<personaId>`).
    */
   avatar?: AvatarSourceConfig;
+  /** Optional color correction for this picture source. */
+  colorAdjustments?: import('./services/directorVisual').SourceColor;
   /** Clockwise rotation in degrees. */
   rotation?: number;
   /** Crop insets in source pixels. */
@@ -119,6 +121,8 @@ export interface SceneSource {
    * guest layouts can stage host and guest separately for vertical.
    */
   portraitRect?: NormalizedRect;
+  /** Session-only explicit 16:9 placement relative to actual output size. */
+  directorLandscapeRect?: NormalizedRect;
 }
 
 /** A rect in 0..1 units of its frame. */

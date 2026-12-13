@@ -350,7 +350,7 @@ app.post(
       return;
     }
     const issued = createDirectorToken(req.auth.session.uid, roomId);
-    res.status(201).json(issued);
+    res.set('Cache-Control', 'no-store').status(201).json(issued);
   }),
 );
 

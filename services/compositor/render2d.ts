@@ -150,6 +150,10 @@ export function drawLayer(
     ctx.beginPath();
     ctx.rect(layer.x, layer.y, layer.width, layer.height);
     ctx.clip();
+    const color = layer.colorAdjustments;
+    if (color && 'filter' in ctx) {
+      ctx.filter = `brightness(${color.brightness}) contrast(${color.contrast}) saturate(${color.saturation})`;
+    }
 
     // A keyed source draws from the scratch canvas, but it is still the
     // same video underneath, so cover-fit still applies.
