@@ -59,6 +59,8 @@ export interface AvatarStudioPanelProps {
     toggleMicrophone: (personaId: string) => void;
     chatAnchorId: string | null;
     toggleChat: (personaId: string) => void;
+    sharedListening?: boolean;
+    toggleSharedListening?: () => void;
   };
   /** Current virtual-studio layout. */
   layout: VirtualStudioLayoutId;
@@ -264,6 +266,20 @@ export default function AvatarStudioPanel(props: AvatarStudioPanelProps) {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {conversation?.toggleSharedListening && activeAvatars.some((avatar) => avatar.connected) && (
+        <div className="space-y-2 rounded-lg border border-gray-700 px-3 py-2">
+          <button type="button" aria-pressed={conversation.sharedListening ?? false}
+            onClick={conversation.toggleSharedListening}
+            className="rounded-md bg-gray-700 px-2.5 py-1.5 text-sm font-medium text-gray-100">
+            {conversation.sharedListening ? 'Stop shared listening' : 'Enable shared listening'}
+          </button>
+          <p className="text-xs text-gray-400">
+            Keep muted anchors caught up by sharing completed host and on-air avatar dialogue with their Anam sessions.
+            The live mic stays with one anchor and must be enabled separately here in Studio.
+          </p>
         </div>
       )}
 

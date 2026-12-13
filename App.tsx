@@ -410,7 +410,8 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages);
+  const programAnchorIdsRef = useRef(new Set<string>());
+  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages, programAnchorIdsRef);
   const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
   const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
   const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('corner');
@@ -599,6 +600,9 @@ const App: FC = () => {
     },
     [activeScene, activeAvatars, avatarLayout, avatarInterviewMode, guestConnections, directorFrameEdits],
   );
+  programAnchorIdsRef.current = new Set((programScene?.sources ?? [])
+    .filter((source) => source.isVisible && source.type === 'avatar' && source.deviceId?.startsWith('avatar:'))
+    .map((source) => source.deviceId!.slice('avatar:'.length)));
   // Anchors that are connected but not in the program scene. They must
   // still be metered and audible in the studio, so they are attached as
   // off-program channels (same rule as off-stage guests) instead of being
@@ -931,12 +935,15 @@ const App: FC = () => {
       }
       case 'cue-avatar':
         if (activeAvatars.some((item) => item.connected && item.persona.id === command.avatarId)) {
-          handleCueAvatar(command.avatarId);
+          anchors.cueForDirector(command.avatarId);
         }
         break;
       case 'avatar-floor': {
         if (command.avatarId !== null && !activeAvatars.some((item) => item.connected && item.persona.id === command.avatarId)) break;
-        if (command.avatarId !== null) handleCueAvatar(command.avatarId);
+        if (command.avatarId !== null) {
+          anchors.cueForDirector(command.avatarId);
+          anchors.passSharedMicrophone(command.avatarId);
+        }
         for (const anchor of activeAvatars) setAvatarMuted(anchor.persona.id, anchor.persona.id !== command.avatarId);
         setActiveAvatars((current) => current.map((item) => ({
           ...item,
@@ -1044,6 +1051,7 @@ const App: FC = () => {
       timer: graphicsState.timer.visible,
     },
     avatarLayout,
+    avatarListening: { shared: anchors.sharedListening, micAnchorId: anchors.micStarting ? null : anchors.micAnchorId },
     avatars: activeAvatars.filter((item) => item.connected).slice(0, 16).map((item) => ({
       id: item.persona.id, name: item.persona.name.slice(0, 100), muted: item.audio.isMuted,
       gain: item.audio.volume, cued: item.speaking,
@@ -2386,6 +2394,15 @@ const App: FC = () => {
         <StudioHeader {...shell} />
 
       <AuthStatusBanner />
+      {anchors.sharedListening && (
+        <aside className="flex flex-wrap items-center gap-2 bg-gray-900 px-3 py-1 text-xs text-gray-200">
+          <span className="mr-auto">Avatar context sharing on{anchors.micAnchorId ? ' · anchor mic enabled' : ''}</span>
+          {anchors.micAnchorId && (
+            <button type="button" className="rounded bg-gray-700 px-3 py-1" onClick={anchors.stopMicrophone}>Turn off anchor mic</button>
+          )}
+          <button type="button" className="rounded bg-gray-700 px-3 py-1" onClick={anchors.toggleSharedListening}>Stop sharing context</button>
+        </aside>
+      )}
       {remoteDirector.invite && (
         <aside className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-1 text-xs text-gray-200">
           <span>{directorRevokeError ? 'Studio stopped accepting commands; revocation was not confirmed.' : 'Remote Director handoff enabled'}</span>

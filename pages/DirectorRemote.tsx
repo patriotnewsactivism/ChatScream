@@ -27,6 +27,7 @@ type StudioState = {
   videoPaused?: boolean;
   rundown?: { status: string; segment: string | null };
   bufferedSeconds?: number;
+  avatarListening?: { shared: boolean; micAnchorId: string | null };
   avatarLayout?: (typeof DIRECTOR_AVATAR_LAYOUTS)[number];
   avatars?: { id: string; name: string; muted: boolean; gain: number; cued: boolean }[];
   sourceSceneId?: string | null;
@@ -197,6 +198,11 @@ const DirectorRemotePage: React.FC = () => {
 
           <section className={SURFACE + ' lg:col-span-2'} aria-label="Avatars and turn-taking">
             <h2 className={LABEL}>Avatars and turn-taking</h2>
+            {ready && <p className={studio.avatarListening?.shared ? 'text-sm text-green-300' : 'text-sm text-gray-400'}>
+              {studio.avatarListening?.shared
+                ? 'Shared listening enabled in Studio. Muted avatars get completed conversation turns.'
+                : 'Shared listening is off. The Studio host can enable it under AI talent.'}
+            </p>}
             {!studio.avatars?.length ? <p className="text-sm text-gray-400">Connect avatars in Studio to control them here.</p> : (
               <>
                 <div className={ROW}>
@@ -214,7 +220,8 @@ const DirectorRemotePage: React.FC = () => {
                     const gain = Math.round(avatar.gain * 100);
                     return (
                       <div key={avatar.id} className="space-y-2 rounded-lg border border-gray-700 p-3">
-                        <p className="font-semibold">{avatar.name}{avatar.cued && <span className="ml-2 text-sm text-green-300">Cued</span>}</p>
+                        <p className="font-semibold">{avatar.name}{avatar.cued && <span className="ml-2 text-sm text-green-300">Cued</span>}{studio.avatarListening?.micAnchorId === avatar.id &&
+                          <span className="ml-2 text-xs text-sky-300">Host mic input</span>}</p>
                         <SoundMeter label={`${avatar.name} signal`} value={studio.meters?.avatars?.[avatar.id]} />
                         <div className={ROW}>
                           <button className={BUTTON} disabled={!canRun} aria-pressed={avatar.muted}
@@ -238,7 +245,7 @@ const DirectorRemotePage: React.FC = () => {
                     );
                   })}
                 </div>
-                <p className="text-xs text-gray-400">Cue selects the active avatar. Give the floor also mutes the other avatars. Neither command speaks a script or turns on the host microphone.</p>
+                <p className="text-xs text-gray-400">Cue selects the active avatar. Give the floor also mutes the other avatars. When shared listening is on, giving the floor can pass an already-enabled anchor mic. The remote cannot turn it on.</p>
               </>
             )}
           </section>

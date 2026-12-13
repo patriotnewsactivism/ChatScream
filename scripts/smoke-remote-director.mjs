@@ -46,6 +46,7 @@ try {
     captionsSupported: true, captionsOn: false, videoReady: true, bufferedSeconds: 18,
     rundown: { status: 'running', segment: 'Introduction' },
     avatarLayout: 'duo',
+    avatarListening: { shared: true, micAnchorId: 'marcus' },
     avatars: [{ id: 'marcus', name: 'Marcus', muted: false, gain: 0.75, cued: false }],
     sourceSceneId: 'desk',
     sources: [{ id: 'host-cam', name: 'Host camera', kind: 'camera', landscape: { x: 0, y: 0, width: 1, height: 1 }, portrait: null,
@@ -90,6 +91,8 @@ try {
   await page.getByRole('button', { name: 'Hide lower third' }).waitFor();
   await page.getByRole('button', { name: 'Mute Marcus', exact: true }).click();
   await page.getByRole('button', { name: 'Unmute Marcus', exact: true }).waitFor();
+  await page.getByText(/Shared listening enabled in Studio/).waitFor();
+  await page.getByText('Host mic input', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Give Marcus the floor', exact: true }).click();
   await page.getByText('Cued', { exact: true }).waitFor();
   await page.getByLabel('Width %', { exact: true }).fill('70');
