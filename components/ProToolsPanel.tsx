@@ -6,10 +6,9 @@
  * teleprompter, multiview, instant replay, green screen, vertical video /
  * dual-format, remote director, tally lights, OBS integration, soundboard
  * and live captions. Each tool is its own component/service; this panel
- * only wires them to the studio's live state and owns the remote-director
- * host session.
+ * only wires them to the studio's live state.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutGrid,
   FileText,
@@ -30,11 +29,7 @@ import type { CaptionGraphicsSettings } from '../services/captionGraphics';
 import type { DualFormatId } from '../services/dualFormat';
 import { buildMultiviewTiles, type MultiviewTile } from '../services/multiview';
 import { computeTallyStates } from '../services/tally';
-import {
-  RemoteDirectorSession,
-  type DirectorCommand,
-  type RemoteDirectorStatus,
-} from '../services/remoteDirector';
+import type { RemoteDirectorHost } from '../hooks/useRemoteDirectorHost';
 import Teleprompter from './Teleprompter';
 import Multiview from './Multiview';
 import InstantReplayPanel from './InstantReplayPanel';
@@ -114,51 +109,13 @@ export interface ProToolsPanelProps {
     name?: string,
   ) => boolean;
   detachSoundboardChannel: (id: string) => void;
-  /** Studio dispatches validated remote-director commands. */
-  onDirectorCommand: (command: DirectorCommand) => void;
-  /** Snapshot the host broadcasts to connected remotes. */
-  studioState: Record<string, unknown>;
+  remoteDirector: RemoteDirectorHost;
 }
 
 const ProToolsPanel: React.FC<ProToolsPanelProps> = (props) => {
   const [tab, setTab] = useState<ProToolTab>('multiview');
   const [programStream, setProgramStream] = useState<MediaStream | null>(null);
   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
-
-  // ── Remote director host session ──────────────────────────────────────
-  const directorSessionRef = useRef<RemoteDirectorSession | null>(null);
-  const [directorStatus, setDirectorStatus] = useState<RemoteDirectorStatus>('disconnected');
-  const [lastCommand, setLastCommand] = useState<DirectorCommand | null>(null);
-  const [lastCommandAt, setLastCommandAt] = useState<number | null>(null);
-  const onDirectorCommandRef = useRef(props.onDirectorCommand);
-  onDirectorCommandRef.current = props.onDirectorCommand;
-
-  const startDirectorSession = useCallback((token: string) => {
-    directorSessionRef.current?.disconnect();
-    const session = new RemoteDirectorSession(props.roomId, token, 'host');
-    directorSessionRef.current = session;
-    session.onStatusChange(setDirectorStatus);
-    session.onCommand((command) => {
-      setLastCommand(command);
-      setLastCommandAt(Date.now());
-      onDirectorCommandRef.current(command);
-    });
-    session.connect();
-  }, [props.roomId]);
-
-  const stopDirectorSession = useCallback(() => {
-    directorSessionRef.current?.disconnect();
-    directorSessionRef.current = null;
-    setDirectorStatus('disconnected');
-  }, []);
-
-  useEffect(() => () => stopDirectorSession(), [stopDirectorSession]);
-
-  // Broadcast studio state to remotes when it changes.
-  const studioStateJson = JSON.stringify(props.studioState);
-  useEffect(() => {
-    directorSessionRef.current?.sendState(JSON.parse(studioStateJson) as Record<string, unknown>);
-  }, [studioStateJson]);
 
   // ── Multiview streams (the compositor owns the stream objects; poll
   // the refs so the wall picks them up once the renderer exists). ───────
@@ -266,11 +223,12 @@ const ProToolsPanel: React.FC<ProToolsPanelProps> = (props) => {
         <RemoteDirectorPanel
           roomId={props.roomId}
           sessionToken={props.sessionToken}
-          status={directorStatus}
-          lastCommand={lastCommand}
-          lastCommandAt={lastCommandAt}
-          onTokenIssued={startDirectorSession}
-          onTokenRevoked={stopDirectorSession}
+          status={props.remoteDirector.status}
+          lastCommand={props.remoteDirector.lastCommand}
+          lastCommandAt={props.remoteDirector.lastCommandAt}
+          invite={props.remoteDirector.invite}
+          onTokenIssued={props.remoteDirector.start}
+          onTokenRevoked={props.remoteDirector.stop}
         />
       )}
 

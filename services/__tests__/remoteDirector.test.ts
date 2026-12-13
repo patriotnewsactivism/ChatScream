@@ -167,3 +167,37 @@ describe('remoteDirector cloud commands (item 15)', () => {
     expect(JSON.parse(transport.sent[1]).command).toEqual({ type: 'playlist-next' });
   });
 });
+
+describe('expanded production controls', () => {
+  it('accepts bounded controls but rejects unsupported actions, targets and values', () => {
+    expect(isDirectorCommand({ type: 'set-audio', channel: 'music', muted: true })).toBe(true);
+    expect(isDirectorCommand({ type: 'set-audio', channel: 'destinations', muted: true })).toBe(false);
+    for (const gain of [Number.NaN, Infinity, -0.01, 1.01, '1']) {
+      expect(isDirectorCommand({ type: 'set-gain', channel: 'music', gain })).toBe(false);
+    }
+    expect(isDirectorCommand({ type: 'set-gain', channel: 'music', gain: 0.25 })).toBe(true);
+    expect(isDirectorCommand({ type: 'set-graphic', graphic: 'timer', visible: true })).toBe(true);
+    expect(isDirectorCommand({ type: 'video-transport', action: 'restart' })).toBe(true);
+    expect(isDirectorCommand({ type: 'rundown', action: 'next' })).toBe(true);
+    expect(isDirectorCommand({ type: 'rundown', action: 'start' })).toBe(false);
+    expect(isDirectorCommand({ type: 'save-clip', seconds: 60 })).toBe(true);
+    expect(isDirectorCommand({ type: 'save-clip', seconds: 121 })).toBe(false);
+    for (const type of ['go-live', 'stop-stream', 'unlock', 'set-destination']) {
+      expect(isDirectorCommand({ type })).toBe(false);
+    }
+  });
+
+  it('clears the last studio state when the relay reports the host left', () => {
+    const transport = new FakeTransport();
+    const session = new RemoteDirectorSession('room-1', 'dir_token', 'remote', {
+      createTransport: () => transport,
+    });
+    const onState = vi.fn();
+    session.onState(onState);
+    session.connect();
+    transport.open();
+    transport.receive(JSON.stringify({ type: 'director:state', state: { directorVersion: 2 } }));
+    transport.receive(JSON.stringify({ type: 'director:host-offline' }));
+    expect(onState.mock.calls).toEqual([[{ directorVersion: 2 }], [{}]]);
+  });
+});

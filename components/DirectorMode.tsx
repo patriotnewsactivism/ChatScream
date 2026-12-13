@@ -48,7 +48,7 @@ import {
 } from '../services/directorShortcuts';
 import { enterDirectorNative, exitDirectorNative } from '../services/directorNative';
 import ProgramPreview from './ProgramPreview';
-import type { CanvasRef } from './CanvasCompositor';
+import type { AvatarVideoInput, CanvasRef, GuestVideoInput } from './CanvasCompositor';
 import DirectorSceneGrid from './DirectorSceneGrid';
 import DirectorShortcutBar from './DirectorShortcutBar';
 import DirectorAudioMeters from './DirectorAudioMeters';
@@ -59,6 +59,8 @@ export interface DirectorModeProps {
   programLayout: LayoutMode;
   cameraStream: MediaStream | null;
   screenStream: MediaStream | null;
+  avatarStreams?: AvatarVideoInput[];
+  guestStreams?: GuestVideoInput[];
   activeMediaUrl: string | null;
   activeVideoUrl: string | null;
   backgroundUrl: string | null;
@@ -114,6 +116,8 @@ const DirectorMode: React.FC<DirectorModeProps> = ({
   programLayout,
   cameraStream,
   screenStream,
+  avatarStreams,
+  guestStreams,
   activeMediaUrl,
   activeVideoUrl,
   backgroundUrl,
@@ -366,6 +370,8 @@ const DirectorMode: React.FC<DirectorModeProps> = ({
             programScene={activeScene}
             cameraStream={cameraStream}
             screenStream={screenStream}
+            avatarStreams={avatarStreams}
+            guestStreams={guestStreams}
             activeMediaUrl={activeMediaUrl}
             activeVideoUrl={activeVideoUrl}
             backgroundUrl={backgroundUrl}

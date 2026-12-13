@@ -14,6 +14,7 @@
 
 import { LayoutMode } from '../../types';
 import type { Scene, SceneSource } from '../../types';
+import type { SourceColor } from '../directorVisual';
 import type { ChromaKeySettings } from './chromaKey';
 import { buildPortraitLayers } from '../dualFormat';
 
@@ -52,6 +53,7 @@ export interface RenderLayer {
    * with a Canvas 2D pixel fallback.
    */
   chromaKey?: ChromaKeySettings;
+  colorAdjustments?: SourceColor;
   /**
    * Explicit 9:16 placement (normalized 0..1), carried from
    * SceneSource.portraitRect. Only the portrait re-stage reads it.
@@ -130,6 +132,7 @@ function sourceToLayer(
     mirror: false,
     cover: false,
     chromaKey: source.chromaKey,
+    colorAdjustments: source.colorAdjustments,
     portraitRect: source.portraitRect,
   };
   switch (source.type) {
@@ -191,7 +194,16 @@ export function buildContentLayers(inputs: LayerInputs, outputW: number, outputH
     for (const source of scene.sources) {
       if (!source.isVisible) continue;
       const layer = sourceToLayer(source, inputs);
-      if (layer) layers.push(layer);
+      if (layer) {
+        const rect = source.directorLandscapeRect;
+        if (rect && !inputs.portrait) {
+          layer.x = rect.x * outputW;
+          layer.y = rect.y * outputH;
+          layer.width = rect.width * outputW;
+          layer.height = rect.height * outputH;
+        }
+        layers.push(layer);
+      }
     }
     layers.sort((a, b) => a.zIndex - b.zIndex);
   } else {

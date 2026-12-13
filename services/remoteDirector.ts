@@ -29,13 +29,34 @@ import type { TeleprompterCommand } from './teleprompter';
 import { isTeleprompterCommand } from './teleprompter';
 import { buildWsUrl } from './apiClient';
 
+import { DIRECTOR_AVATAR_LAYOUTS, validDirectorColor, validDirectorFrame, type SourceColor } from './directorVisual';
+import type { NormalizedRect } from '../types';
+
 export const DIRECTOR_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
+export const DIRECTOR_AUDIO_CHANNELS = ['mic', 'music', 'video', 'screen'] as const;
+export const DIRECTOR_GRAPHICS = ['lowerThird', 'scoreboard', 'timer'] as const;
+export type DirectorAudioChannel = (typeof DIRECTOR_AUDIO_CHANNELS)[number];
+export type DirectorGraphic = (typeof DIRECTOR_GRAPHICS)[number];
 
 export type DirectorCommand =
   | { type: 'take' }
   | { type: 'cut' }
   | { type: 'select-scene'; sceneId: string }
   | { type: 'set-layout'; layout: string }
+  | { type: 'avatar-audio'; avatarId: string; mute: boolean }
+  | { type: 'avatar-gain'; avatarId: string; gain: number }
+  | { type: 'cue-avatar'; avatarId: string }
+  | { type: 'avatar-floor'; avatarId: string | null }
+  | { type: 'avatar-layout'; layout: (typeof DIRECTOR_AVATAR_LAYOUTS)[number] }
+  | { type: 'source-frame'; sceneId: string; sourceId: string; format: 'landscape' | 'portrait'; rect: NormalizedRect }
+  | { type: 'source-color'; sceneId: string; sourceId: string; color: SourceColor }
+  | { type: 'source-reset'; sceneId: string; sourceId: string }
+  | { type: 'set-audio'; channel: DirectorAudioChannel; muted: boolean }
+  | { type: 'set-gain'; channel: DirectorAudioChannel; gain: number }
+  | { type: 'set-graphic'; graphic: DirectorGraphic; visible: boolean }
+  | { type: 'video-transport'; action: 'play' | 'pause' | 'restart' }
+  | { type: 'rundown'; action: 'next' | 'previous' | 'pause' | 'resume' }
   | { type: 'toggle-mic' }
   | { type: 'toggle-captions' }
   | { type: 'save-clip'; seconds?: number }
@@ -58,7 +79,11 @@ export type DirectorMessage =
   | { type: 'director:auth'; token: string }
   | { type: 'director:command'; command: DirectorCommand }
   | { type: 'director:state'; state: Record<string, unknown> }
-  | { type: 'director:hello'; role: 'host' | 'remote' };
+  | { type: 'director:hello'; role: 'host' | 'remote' }
+  | { type: 'director:host-offline' };
+
+const validDirectorId = (id: unknown): id is string =>
+  typeof id === 'string' && id.length > 0 && id.length <= 128;
 
 export function isDirectorCommand(value: unknown): value is DirectorCommand {
   if (!value || typeof value !== 'object') return false;
@@ -72,6 +97,17 @@ export function isDirectorCommand(value: unknown): value is DirectorCommand {
     state?: unknown;
     active?: unknown;
     source?: unknown;
+    channel?: unknown;
+    muted?: unknown;
+    gain?: unknown;
+    graphic?: unknown;
+    visible?: unknown;
+    action?: unknown;
+    avatarId?: unknown;
+    mute?: unknown;
+    format?: unknown;
+    rect?: unknown;
+    color?: unknown;
   };
   switch (cmd.type) {
     case 'take':
@@ -87,12 +123,40 @@ export function isDirectorCommand(value: unknown): value is DirectorCommand {
       return (
         cmd.source !== null && typeof cmd.source === 'object' && Object.keys(cmd.source).length > 0
       );
+    case 'avatar-audio':
+      return validDirectorId(cmd.avatarId) && typeof cmd.mute === 'boolean';
+    case 'avatar-gain':
+      return validDirectorId(cmd.avatarId) && typeof cmd.gain === 'number' && Number.isFinite(cmd.gain) && cmd.gain >= 0 && cmd.gain <= 1;
+    case 'cue-avatar':
+      return validDirectorId(cmd.avatarId);
+    case 'avatar-floor':
+      return cmd.avatarId === null || validDirectorId(cmd.avatarId);
+    case 'avatar-layout':
+      return (DIRECTOR_AVATAR_LAYOUTS as readonly unknown[]).includes(cmd.layout);
+    case 'source-frame':
+      return validDirectorId(cmd.sceneId) && validDirectorId(cmd.sourceId) &&
+        (cmd.format === 'landscape' || cmd.format === 'portrait') && validDirectorFrame(cmd.rect);
+    case 'source-color':
+      return validDirectorId(cmd.sceneId) && validDirectorId(cmd.sourceId) && validDirectorColor(cmd.color);
+    case 'source-reset':
+      return validDirectorId(cmd.sceneId) && validDirectorId(cmd.sourceId);
+    case 'set-audio':
+      return (DIRECTOR_AUDIO_CHANNELS as readonly unknown[]).includes(cmd.channel) && typeof cmd.muted === 'boolean';
+    case 'set-gain':
+      return (DIRECTOR_AUDIO_CHANNELS as readonly unknown[]).includes(cmd.channel) &&
+        typeof cmd.gain === 'number' && Number.isFinite(cmd.gain) && cmd.gain >= 0 && cmd.gain <= 1;
+    case 'set-graphic':
+      return (DIRECTOR_GRAPHICS as readonly unknown[]).includes(cmd.graphic) && typeof cmd.visible === 'boolean';
+    case 'video-transport':
+      return cmd.action === 'play' || cmd.action === 'pause' || cmd.action === 'restart';
+    case 'rundown':
+      return cmd.action === 'next' || cmd.action === 'previous' || cmd.action === 'pause' || cmd.action === 'resume';
     case 'select-scene':
-      return typeof cmd.sceneId === 'string' && cmd.sceneId.length > 0;
+      return typeof cmd.sceneId === 'string' && cmd.sceneId.length > 0 && cmd.sceneId.length <= 128;
     case 'set-layout':
       return typeof cmd.layout === 'string' && cmd.layout.length > 0;
     case 'save-clip':
-      return cmd.seconds === undefined || (typeof cmd.seconds === 'number' && cmd.seconds > 0);
+      return cmd.seconds === undefined || (typeof cmd.seconds === 'number' && Number.isInteger(cmd.seconds) && cmd.seconds > 0 && cmd.seconds <= 120);
     case 'teleprompter':
       return isTeleprompterCommand(cmd.command);
     case 'tally':
@@ -122,6 +186,8 @@ export function parseDirectorMessage(raw: string): DirectorMessage | null {
         return msg.state && typeof msg.state === 'object'
           ? { type: 'director:state', state: msg.state as Record<string, unknown> }
           : null;
+      case 'director:host-offline':
+        return { type: 'director:host-offline' };
       case 'director:hello':
         return msg.role === 'host' || msg.role === 'remote'
           ? { type: 'director:hello', role: msg.role }
@@ -167,7 +233,7 @@ export function directorWsUrl(roomId: string, token: string): string {
 export async function issueDirectorToken(
   roomId: string,
   sessionToken: string,
-): Promise<{ token: string; roomId: string; expiresAt: number }> {
+): Promise<{ token: string; hostToken: string; roomId: string; expiresAt: number }> {
   const res = await fetch('/api/director/token', {
     method: 'POST',
     headers: {
@@ -179,7 +245,9 @@ export async function issueDirectorToken(
   if (!res.ok) {
     throw new Error(`Director token request failed (${res.status})`);
   }
-  return (await res.json()) as { token: string; roomId: string; expiresAt: number };
+  const issued = await res.json() as { token: string; hostToken?: string; roomId: string; expiresAt: number };
+  if (!issued.hostToken) throw new Error('The Director relay needs to be updated before issuing new links.');
+  return { ...issued, hostToken: issued.hostToken };
 }
 
 export async function revokeDirectorToken(roomId: string, sessionToken: string): Promise<void> {
@@ -269,22 +337,27 @@ export class RemoteDirectorSession {
     const transport = this.createTransport(directorWsUrl(this.roomId, this.token));
     this.transport = transport;
     transport.onopen = () => {
+      if (this.transport !== transport) return;
       transport.send(JSON.stringify({ type: 'director:hello', role: this.role }));
       this.setStatus('connected');
     };
     transport.onmessage = (event) => {
+      if (this.transport !== transport) return;
       const msg = parseDirectorMessage(event.data);
       if (!msg) return;
       if (msg.type === 'director:command') {
         for (const listener of this.commandListeners) listener(msg.command);
       } else if (msg.type === 'director:state') {
         for (const listener of this.stateListeners) listener(msg.state);
+      } else if (msg.type === 'director:host-offline') {
+        for (const listener of this.stateListeners) listener({});
       } else if (msg.type === 'director:hello') {
         for (const listener of this.helloListeners) listener(msg.role);
       }
     };
-    transport.onerror = () => this.setStatus('error');
+    transport.onerror = () => { if (this.transport === transport) this.setStatus('error'); };
     transport.onclose = () => {
+      if (this.transport !== transport) return;
       this.transport = null;
       this.setStatus('disconnected');
     };
@@ -302,16 +375,24 @@ export class RemoteDirectorSession {
 
   /** Send a command (remote side). Unknown commands are never sent. */
   sendCommand(command: DirectorCommand): boolean {
-    if (!this.transport || this.status !== 'connected') return false;
+    if (this.role !== 'remote' || !this.transport || this.status !== 'connected') return false;
     if (!isDirectorCommand(command)) return false;
-    this.transport.send(JSON.stringify({ type: 'director:command', command }));
-    return true;
+    try {
+      this.transport.send(JSON.stringify({ type: 'director:command', command }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Broadcast studio state to connected remotes (host side). */
   sendState(state: Record<string, unknown>): boolean {
-    if (!this.transport || this.status !== 'connected') return false;
-    this.transport.send(JSON.stringify({ type: 'director:state', state }));
-    return true;
+    if (this.role !== 'host' || !this.transport || this.status !== 'connected') return false;
+    try {
+      this.transport.send(JSON.stringify({ type: 'director:state', state }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

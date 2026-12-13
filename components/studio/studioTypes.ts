@@ -26,7 +26,7 @@ import type { GraphicsEngineState } from '../../services/graphics/types';
 import type { ChromaKeySettings } from '../../services/compositor/chromaKey';
 import type { CaptionGraphicsSettings } from '../../services/captionGraphics';
 import type { DualFormatId } from '../../services/dualFormat';
-import type { DirectorCommand } from '../../services/remoteDirector';
+import type { RemoteDirectorHost } from '../../hooks/useRemoteDirectorHost';
 import type {
   ConnectionQuality,
   GuestConnection,
@@ -311,7 +311,7 @@ export interface StudioShellProps {
   copyGuestInvite: () => Promise<void>;
   sendGuestControl: (guestId: string, action: GuestControlAction) => void;
   addGuestToScene: (guest: GuestConnection) => void;
-  handleDirectorCommand: (command: DirectorCommand) => void;
+  remoteDirector: RemoteDirectorHost;
   handleScreamApprove: (id: string) => Promise<void>;
   handleScreamReject: (id: string) => Promise<void>;
   handleScreamMuteToggle: () => Promise<void>;

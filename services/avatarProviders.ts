@@ -49,7 +49,14 @@ export interface AvatarConnectOptions {
   avatarId?: string;
   inputAudioStream?: MediaStream;
   onDisconnect?: () => void;
+  onDialogue?: (turn: AnchorDialogue) => void;
 }
+
+export type AnchorDialogue = {
+  role: 'user' | 'persona';
+  text: string;
+  interrupted: boolean;
+};
 
 /** Keep the Anam input track stable when the host shares or unshares their mic. */
 export function createAnchorAudioInput() {
@@ -271,6 +278,22 @@ export class AnamAvatarProvider implements AvatarProvider {
 
     const { createClient, AnamEvent } = await import('@anam-ai/js-sdk');
     const client = createClient(payload.sessionToken, { disableInputAudio: !options?.inputAudioStream });
+    if (options?.onDialogue) {
+      const seen = new Set<string>();
+      client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (messages) => {
+        for (const message of messages) {
+          if (seen.has(message.id) || !message.content?.trim()) continue;
+          seen.add(message.id);
+          if (message.role === 'user' || message.role === 'persona') {
+            options.onDialogue?.({
+              role: message.role,
+              text: message.content,
+              interrupted: message.interrupted === true,
+            });
+          }
+        }
+      });
+    }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let connectedSession: AvatarSession | undefined;
     try {

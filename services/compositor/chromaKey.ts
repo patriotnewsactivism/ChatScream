@@ -161,6 +161,16 @@ export function applyChromaKeyToImageData(
  * `u_spill`, `u_alpha` (layer opacity). The vertex shader is shared with
  * the plain layer program (see renderWebgl.ts LAYER_VERT).
  */
+// The keyed and unkeyed shaders use the same color correction after keying.
+export const SOURCE_COLOR_GLSL = `
+uniform vec3 u_colorAdjustments;
+vec3 directorColor(vec3 rgb) {
+  vec3 adjusted = clamp((rgb * u_colorAdjustments.x - 0.5) * u_colorAdjustments.y + 0.5, 0.0, 1.0);
+  float luma = dot(adjusted, vec3(0.213, 0.715, 0.072));
+  return clamp(mix(vec3(luma), adjusted, u_colorAdjustments.z), 0.0, 1.0);
+}
+`;
+
 export const CHROMA_KEY_FRAG = `
 precision mediump float;
 varying vec2 v_uv;
@@ -170,6 +180,7 @@ uniform vec3 u_keyColor;
 uniform float u_similarity;
 uniform float u_smoothness;
 uniform float u_spill;
+${SOURCE_COLOR_GLSL}
 void main() {
   vec4 c = texture2D(u_tex, v_uv);
   float dist = distance(c.rgb, u_keyColor);
@@ -187,6 +198,6 @@ void main() {
     float m = max(c.g, c.b);
     corrected.r = mix(c.r, min(c.r, m), u_spill * a);
   }
-  gl_FragColor = vec4(corrected, c.a * a * u_alpha);
+  gl_FragColor = vec4(directorColor(corrected), c.a * a * u_alpha);
 }
 `;

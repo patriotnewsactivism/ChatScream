@@ -17,7 +17,7 @@ const sdk = vi.hoisted(() => ({
 
 vi.mock('@anam-ai/js-sdk', () => ({
   createClient: () => sdk,
-  AnamEvent: { CONNECTION_CLOSED: 'CONNECTION_CLOSED' },
+  AnamEvent: { CONNECTION_CLOSED: 'CONNECTION_CLOSED', MESSAGE_HISTORY_UPDATED: 'MESSAGE_HISTORY_UPDATED' },
 }));
 
 describe('MockAvatarProvider', () => {
@@ -91,6 +91,37 @@ describe('AnamAvatarProvider — configured endpoint (mocked fetch)', () => {
       status,
       json: async () => body,
     } as unknown as Response);
+
+  it('emits each completed transcript message once from the SDK history', async () => {
+    const video = { kind: 'video', stop: vi.fn() };
+    const audio = { kind: 'audio', stop: vi.fn() };
+    vi.stubGlobal('MediaStream', class {
+      getVideoTracks() { return [video]; }
+      getAudioTracks() { return [audio]; }
+      getTracks() { return [video, audio]; }
+    });
+    sdk.stream.mockResolvedValue([{ getTracks: () => [video, audio] }]);
+    try {
+      const provider = new AnamAvatarProvider({
+        sessionEndpoint: '/api/avatar/anam/session',
+        fetchImpl: okFetch({ sessionToken: 'test-token' }) as unknown as typeof fetch,
+      });
+      const onDialogue = vi.fn();
+      await provider.connect('marcus-cole', { onDialogue });
+      const emit = sdk.addListener.mock.calls.find(([event]) => event === 'MESSAGE_HISTORY_UPDATED')?.[1];
+      const host = { role: 'user', id: 'turn-1', content: 'Host question' };
+      const avatar = { role: 'persona', id: 'turn-2', content: 'On-air answer', interrupted: true };
+      emit([host]);
+      emit([host, avatar]);
+      expect(onDialogue.mock.calls).toEqual([
+        [{ role: 'user', text: 'Host question', interrupted: false }],
+        [{ role: 'persona', text: 'On-air answer', interrupted: true }],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.clearAllMocks();
+    }
+  });
 
   it('joins Anam, combines the live tracks, speaks and stops the session', async () => {
     const video = { kind: 'video', stop: vi.fn() };

@@ -21,12 +21,11 @@
  * and the renderer falls back to the Canvas 2D backend.
  */
 
-import { coverFit } from './layers';
 import type { RenderLayer } from './layers';
 import { drawOverlays2D } from './render2d';
 import type { FrameState, OverlayRuntime } from './frame';
 import type { TransitionFrame } from './transitions';
-import { CHROMA_KEY_FRAG, hexToRgb, isChromaKeyEnabled } from './chromaKey';
+import { CHROMA_KEY_FRAG, SOURCE_COLOR_GLSL, hexToRgb, isChromaKeyEnabled } from './chromaKey';
 
 export type GLContext = WebGLRenderingContext | WebGL2RenderingContext;
 
@@ -95,9 +94,10 @@ precision mediump float;
 varying vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_alpha;
+${SOURCE_COLOR_GLSL}
 void main() {
   vec4 c = texture2D(u_tex, v_uv);
-  gl_FragColor = vec4(c.rgb, c.a * u_alpha);
+  gl_FragColor = vec4(directorColor(c.rgb), c.a * u_alpha);
 }
 `;
 
@@ -433,17 +433,25 @@ export class WebGLCompositor {
     // clip.y so rect top lands at the framebuffer top). Crop UVs are
     // therefore unflipped, v0 = crop top. The composite pass must not flip
     // v again — see COMPOSITE_FRAG.
-    const u0 = sx / naturalW;
-    const u1 = (sx + sw) / naturalW;
-    const v0 = sy / naturalH;
-    const v1 = (sy + sh) / naturalH;
+    let u0 = sx / naturalW;
+    let u1 = (sx + sw) / naturalW;
+    let v0 = sy / naturalH;
+    let v1 = (sy + sh) / naturalH;
 
-    // Cover-fit: expand the dest rect in output space (the shader places
-    // the unit quad into the rect), keeping the full source UV range.
-    let rect: [number, number, number, number] = [layer.x, layer.y, layer.width, layer.height];
-    if (layer.cover) {
-      const fit = coverFit(sw, sh, layer.width, layer.height);
-      rect = [layer.x + fit.offsetX, layer.y + fit.offsetY, fit.drawnW, fit.drawnH];
+    // Cover-fit crops the source to the destination rectangle.
+    const rect = [layer.x, layer.y, layer.width, layer.height] as const;
+    if (layer.cover && layer.width > 0 && layer.height > 0) {
+      const sourceAspect = sw / sh;
+      const frameAspect = layer.width / layer.height;
+      if (sourceAspect > frameAspect) {
+        const inset = (u1 - u0) * (1 - frameAspect / sourceAspect) / 2;
+        u0 += inset;
+        u1 -= inset;
+      } else {
+        const inset = (v1 - v0) * (1 - sourceAspect / frameAspect) / 2;
+        v0 += inset;
+        v1 -= inset;
+      }
     }
 
     gl.useProgram(this.layerProgram);
@@ -473,6 +481,9 @@ export class WebGLCompositor {
     );
     gl.uniform1f(gl.getUniformLocation(this.layerProgram, 'u_mirror'), layer.mirror ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.layerProgram, 'u_alpha'), layer.opacity);
+    const color = layer.colorAdjustments;
+    gl.uniform3f(gl.getUniformLocation(this.layerProgram, 'u_colorAdjustments'),
+      color?.brightness ?? 1, color?.contrast ?? 1, color?.saturation ?? 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.uniform1i(gl.getUniformLocation(this.layerProgram, 'u_tex'), 0);
@@ -509,15 +520,24 @@ export class WebGLCompositor {
     const sy = Math.min(crop.top, naturalH - 1);
     const sw = Math.max(1, naturalW - sx - crop.right);
     const sh = Math.max(1, naturalH - sy - crop.bottom);
-    const u0 = sx / naturalW;
-    const u1 = (sx + sw) / naturalW;
-    const v0 = sy / naturalH;
-    const v1 = (sy + sh) / naturalH;
+    let u0 = sx / naturalW;
+    let u1 = (sx + sw) / naturalW;
+    let v0 = sy / naturalH;
+    let v1 = (sy + sh) / naturalH;
 
-    let rect: [number, number, number, number] = [layer.x, layer.y, layer.width, layer.height];
-    if (layer.cover) {
-      const fit = coverFit(sw, sh, layer.width, layer.height);
-      rect = [layer.x + fit.offsetX, layer.y + fit.offsetY, fit.drawnW, fit.drawnH];
+    const rect = [layer.x, layer.y, layer.width, layer.height] as const;
+    if (layer.cover && layer.width > 0 && layer.height > 0) {
+      const sourceAspect = sw / sh;
+      const frameAspect = layer.width / layer.height;
+      if (sourceAspect > frameAspect) {
+        const inset = (u1 - u0) * (1 - frameAspect / sourceAspect) / 2;
+        u0 += inset;
+        u1 -= inset;
+      } else {
+        const inset = (v1 - v0) * (1 - sourceAspect / frameAspect) / 2;
+        v0 += inset;
+        v1 -= inset;
+      }
     }
 
     const settings = layer.chromaKey as NonNullable<RenderLayer['chromaKey']>;
@@ -535,6 +555,9 @@ export class WebGLCompositor {
     gl.uniform4f(gl.getUniformLocation(program, 'u_cropUV'), u0, v0, u1, v1);
     gl.uniform1f(gl.getUniformLocation(program, 'u_mirror'), layer.mirror ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(program, 'u_alpha'), layer.opacity);
+    const color = layer.colorAdjustments;
+    gl.uniform3f(gl.getUniformLocation(program, 'u_colorAdjustments'),
+      color?.brightness ?? 1, color?.contrast ?? 1, color?.saturation ?? 1);
     gl.uniform3f(
       gl.getUniformLocation(program, 'u_keyColor'),
       key.r / 255,

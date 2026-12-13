@@ -15,27 +15,44 @@ export const DIRECTOR_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
 /** token → { uid, roomId, createdAt, expiresAt } */
 const tokens = new Map();
+const hosts = new Map();
 
 const now = () => Date.now();
 
 export function createDirectorToken(uid, roomId) {
   const token = `dir_${crypto.randomBytes(24).toString('hex')}`;
   const createdAt = now();
-  tokens.set(token, { uid: String(uid), roomId: String(roomId), createdAt, expiresAt: createdAt + DIRECTOR_TOKEN_TTL_MS });
-  return { token, roomId: String(roomId), expiresAt: createdAt + DIRECTOR_TOKEN_TTL_MS };
+  const hostToken = `dirhost_${crypto.randomBytes(24).toString('hex')}`;
+  const expiresAt = createdAt + DIRECTOR_TOKEN_TTL_MS;
+  for (const [key, record] of tokens) {
+    if (record.expiresAt <= createdAt) {
+      tokens.delete(key);
+      hosts.delete(record.hostToken);
+    }
+  }
+  tokens.set(token, { uid: String(uid), roomId: String(roomId), hostToken, createdAt, expiresAt });
+  hosts.set(hostToken, token);
+  return { token, hostToken, roomId: String(roomId), expiresAt };
 }
 
-/** Verify a token for a room. Returns the owning uid, or null. */
-export function verifyDirectorToken(token, roomId) {
-  if (!token || typeof token !== 'string') return null;
-  const record = tokens.get(token);
-  if (!record) return null;
-  if (record.roomId !== String(roomId)) return null;
+/** Authenticate a peer and bind it to one invite, not just a room name. */
+export function directorCredential(credential, roomId) {
+  if (typeof credential !== 'string') return null;
+  const remote = hosts.get(credential);
+  const pair = remote ?? credential;
+  const record = tokens.get(pair);
+  if (!record || record.roomId !== String(roomId)) return null;
   if (record.expiresAt <= now()) {
-    tokens.delete(token);
+    tokens.delete(pair);
+    hosts.delete(record.hostToken);
     return null;
   }
-  return record.uid;
+  return { uid: record.uid, role: remote ? 'host' : 'remote', pair, expiresAt: record.expiresAt };
+}
+
+export function verifyDirectorToken(token, roomId) {
+  const access = directorCredential(token, roomId);
+  return access?.role === 'remote' ? access.uid : null;
 }
 
 export function revokeDirectorTokens(uid, roomId) {
@@ -43,6 +60,7 @@ export function revokeDirectorTokens(uid, roomId) {
   for (const [token, record] of tokens) {
     if (record.uid === String(uid) && record.roomId === String(roomId)) {
       tokens.delete(token);
+      hosts.delete(record.hostToken);
       revoked++;
     }
   }

@@ -91,7 +91,12 @@ import {
   type CaptionGraphicsSettings,
 } from './services/captionGraphics';
 import type { DualFormatId } from './services/dualFormat';
-import type { DirectorCommand } from './services/remoteDirector';
+import { revokeDirectorToken, type DirectorCommand } from './services/remoteDirector';
+import { useRemoteDirectorHost } from './hooks/useRemoteDirectorHost';
+import {
+  applyDirectorFrames, DIRECTOR_SOURCE_HEIGHT, DIRECTOR_SOURCE_WIDTH, NEUTRAL_SOURCE_COLOR,
+  type FrameEdits,
+} from './services/directorVisual';
 import { computeTallyStates, tallyToGuestAction, type TallyState } from './services/tally';
 import {
   GuestHostService,
@@ -405,11 +410,13 @@ const App: FC = () => {
   // transcript, timeline, protected notes, archive + redaction
   const journalismWorkspace = useJournalismWorkspace();
 
-  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages);
+  const programAnchorIdsRef = useRef(new Set<string>());
+  const anchors = useStudioAnchors(sessionToken, cameraStream, liveMessages, programAnchorIdsRef);
   const { active: activeAvatars, setActive: setActiveAvatars, feeds: avatarStreams } = anchors;
   const { connect: connectAnchor, remove: handleRemoveAvatar, cue: handleCueAvatar, speak: handleSendAvatarScript } = anchors;
   const [avatarLayout, setAvatarLayout] = useState<VirtualStudioLayoutId>('corner');
   const [avatarScriptText, setAvatarScriptText] = useState('');
+  const [directorFrameEdits, setDirectorFrameEdits] = useState<Record<string, Record<string, FrameEdits>>>({});
   const avatarInterviewMode = avatarLayout === 'interview';
   const setAvatarInterviewMode = (enabled: boolean) => setAvatarLayout(enabled ? 'interview' : 'corner');
 
@@ -587,9 +594,15 @@ const App: FC = () => {
   const clipBufferRef = useRef<ClipBuffer | null>(null);
 
   const programScene = useMemo(
-    () => buildAnchorProgram(activeScene, activeAvatars, avatarLayout, avatarInterviewMode ? guestConnections[0] : undefined),
-    [activeScene, activeAvatars, avatarLayout, avatarInterviewMode, guestConnections],
+    () => {
+      const scene = buildAnchorProgram(activeScene, activeAvatars, avatarLayout, avatarInterviewMode ? guestConnections[0] : undefined);
+      return applyDirectorFrames(scene, scene ? directorFrameEdits[scene.id] : undefined);
+    },
+    [activeScene, activeAvatars, avatarLayout, avatarInterviewMode, guestConnections, directorFrameEdits],
   );
+  programAnchorIdsRef.current = new Set((programScene?.sources ?? [])
+    .filter((source) => source.isVisible && source.type === 'avatar' && source.deviceId?.startsWith('avatar:'))
+    .map((source) => source.deviceId!.slice('avatar:'.length)));
   // Anchors that are connected but not in the program scene. They must
   // still be metered and audible in the studio, so they are attached as
   // off-program channels (same rule as off-stage guests) instead of being
@@ -885,69 +898,184 @@ const App: FC = () => {
     }
   }, [programSourceId, previewSourceId, guestConnections]);
 
-  /**
-   * Dispatch a validated remote-director command. Commands arrive only
-   * after `isDirectorCommand` validation (ProToolsPanel session); unknown
-   * payloads never reach this switch. Take / scene-select drive Director
-   * Mode's preview when it is on; outside Director Mode a scene select
-   * goes live directly (there is no separate preview to take from).
-   */
-  const handleDirectorCommand = useCallback(
-    (command: DirectorCommand) => {
-      switch (command.type) {
-        case 'take': {
-          if (director.enabled && director.previewSceneId) {
-            sceneLibrary.setActiveScene(director.previewSceneId);
-            director.setPreviewSceneId(null);
-          }
-          break;
+  // The share link can operate only this typed set. It cannot start a stream,
+  // change its destinations, unlock Studio, or bypass a staged preview.
+  const handleDirectorCommand = (command: DirectorCommand) => {
+    if (director.locked) return;
+    switch (command.type) {
+      case 'take':
+      case 'cut': {
+        const scene = sceneLibrary.scenes.find((item) => item.id === director.previewSceneId);
+        if (scene) {
+          sceneLibrary.setActiveScene(scene.id);
+          director.setPreviewSceneId(null);
         }
-        case 'cut':
-          if (director.enabled) director.setTransition('cut');
-          break;
-        case 'select-scene': {
-          const scene = sceneLibrary.scenes.find((s) => s.id === command.sceneId);
-          if (!scene) break;
-          if (director.enabled) director.setPreviewSceneId(scene.id);
-          else sceneLibrary.setActiveScene(scene.id);
-          break;
-        }
-        case 'set-layout':
-          if (Object.values(LayoutMode).includes(command.layout as LayoutMode)) {
-            setLayout(command.layout as LayoutMode);
-          }
-          break;
-        case 'toggle-mic':
-          setIsMicMuted((m) => !m);
-          break;
-        case 'toggle-captions':
-          if (captionsSupported) toggleCaptions();
-          break;
-        case 'save-clip':
-          void clipBufferRef.current?.saveClip(command.seconds);
-          break;
-        case 'teleprompter':
-          postTeleprompterCommand(command.command);
-          break;
-        case 'tally':
-          if (command.state === 'preview') {
-            setPreviewSourceId(command.sourceId);
-          } else if (command.state === 'off') {
-            setPreviewSourceId((prev) => (prev === command.sourceId ? null : prev));
-          } else if (director.enabled && director.previewSceneId) {
-            // Program tally = take the cued preview scene live.
-            sceneLibrary.setActiveScene(director.previewSceneId);
-            director.setPreviewSceneId(null);
-          }
-          break;
-        case 'ping':
-          break;
-        default:
-          break;
+        break;
       }
+      case 'select-scene':
+        if (sceneLibrary.scenes.some((scene) => scene.id === command.sceneId)) {
+          director.setPreviewSceneId(command.sceneId);
+        }
+        break;
+      case 'set-layout':
+        if (Object.values(LayoutMode).includes(command.layout as LayoutMode)) {
+          setLayout(command.layout as LayoutMode);
+        }
+        break;
+      case 'avatar-audio':
+      case 'avatar-gain': {
+        const anchor = activeAvatars.find((item) => item.connected && item.persona.id === command.avatarId);
+        if (!anchor) break;
+        if (command.type === 'avatar-audio') setAvatarMuted(command.avatarId, command.mute);
+        else setAvatarVolume(command.avatarId, command.gain);
+        setActiveAvatars((current) => current.map((item) => item.persona.id === command.avatarId
+          ? { ...item, audio: { ...item.audio, ...(command.type === 'avatar-audio' ? { isMuted: command.mute } : { volume: command.gain }) } }
+          : item));
+        break;
+      }
+      case 'cue-avatar':
+        if (activeAvatars.some((item) => item.connected && item.persona.id === command.avatarId)) {
+          anchors.cueForDirector(command.avatarId);
+        }
+        break;
+      case 'avatar-floor': {
+        if (command.avatarId !== null && !activeAvatars.some((item) => item.connected && item.persona.id === command.avatarId)) break;
+        if (command.avatarId !== null) {
+          anchors.cueForDirector(command.avatarId);
+          anchors.passSharedMicrophone(command.avatarId);
+        }
+        for (const anchor of activeAvatars) setAvatarMuted(anchor.persona.id, anchor.persona.id !== command.avatarId);
+        setActiveAvatars((current) => current.map((item) => ({
+          ...item,
+          speaking: command.avatarId !== null && item.persona.id === command.avatarId,
+          audio: { ...item.audio, isMuted: item.persona.id !== command.avatarId },
+        })));
+        break;
+      }
+      case 'avatar-layout':
+        if (activeAvatars.some((item) => item.connected)) setAvatarLayout(command.layout);
+        break;
+      case 'source-frame':
+      case 'source-color':
+      case 'source-reset': {
+        if (!programScene || command.sceneId !== programScene.id || !programScene.sources.some(
+          (source) => source.id === command.sourceId && source.isVisible && source.type !== 'text' && source.type !== 'audio',
+        )) break;
+        setDirectorFrameEdits((current) => {
+          const edits = { ...current[command.sceneId] };
+          if (command.type === 'source-reset') delete edits[command.sourceId];
+          else edits[command.sourceId] = {
+            ...edits[command.sourceId],
+            ...(command.type === 'source-frame' ? { [command.format]: command.rect } : { color: command.color }),
+          };
+          return { ...current, [command.sceneId]: edits };
+        });
+        break;
+      }
+      case 'set-audio':
+        ({ mic: setIsMicMuted, music: setMusicMuted, video: setVideoMuted, screen: setScreenMuted })[command.channel](command.muted);
+        break;
+      case 'set-gain':
+        ({ mic: setMicVolume, music: setMusicVolume, video: setVideoVolume, screen: setScreenVolume })[command.channel](command.gain);
+        break;
+      case 'set-graphic':
+        setGraphicsState((prev) => ({
+          ...prev, [command.graphic]: { ...prev[command.graphic], visible: command.visible },
+        }));
+        break;
+      case 'video-transport': {
+        if (!activeVideoUrl) break;
+        const video = canvasRef.current?.getVideoElement();
+        if (!video) break;
+        if (command.action === 'pause') video.pause();
+        else {
+          if (command.action === 'restart') video.currentTime = 0;
+          void video.play().catch(() => {});
+        }
+        break;
+      }
+      case 'rundown': {
+        const status = rundown.snapshot.status;
+        if (!rundown.rundown?.segments.length) break;
+        if (command.action === 'pause' && status === 'running') rundown.pause();
+        else if (command.action === 'resume' && status === 'paused') rundown.resume();
+        else if ((command.action === 'next' || command.action === 'previous') &&
+          (status === 'running' || status === 'paused')) rundown[command.action]();
+        break;
+      }
+      case 'toggle-mic':
+        setIsMicMuted((muted) => !muted);
+        break;
+      case 'toggle-captions':
+        if (captionsSupported) toggleCaptions();
+        break;
+      case 'save-clip': {
+        const buffer = clipBufferRef.current;
+        const seconds = command.seconds ?? 15;
+        if (buffer?.hasData && buffer.getBufferedSeconds() >= seconds) void buffer.saveClip(seconds);
+        break;
+      }
+      case 'teleprompter':
+        postTeleprompterCommand(command.command);
+        break;
+      case 'tally':
+        if (command.state === 'preview') setPreviewSourceId(command.sourceId);
+        else if (command.state === 'off') setPreviewSourceId((prev) => prev === command.sourceId ? null : prev);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const remoteDirector = useRemoteDirectorHost(guestRoomId, {
+    directorVersion: 2,
+    isStreaming: appState.isStreaming,
+    locked: director.locked,
+    sceneName: activeScene?.name ?? null,
+    programSceneId: activeScene?.id ?? null,
+    previewSceneId: director.previewSceneId,
+    scenes: sceneLibrary.scenes.slice(0, 150).map(({ id, name }) => ({ id, name: name.slice(0, 100) })),
+    layout,
+    layouts: Object.values(LayoutMode),
+    audio: {
+      mic: { muted: isMicMuted, gain: micVolume },
+      music: { muted: musicMuted, gain: musicVolume },
+      video: { muted: videoMuted, gain: videoVolume },
+      screen: { muted: screenMuted, gain: screenVolume },
     },
-    [director, sceneLibrary, captionsSupported, toggleCaptions],
-  );
+    captionsOn,
+    captionsSupported,
+    graphics: {
+      lowerThird: graphicsState.lowerThird.visible,
+      scoreboard: graphicsState.scoreboard.visible,
+      timer: graphicsState.timer.visible,
+    },
+    avatarLayout,
+    avatarListening: { shared: anchors.sharedListening, micAnchorId: anchors.micStarting ? null : anchors.micAnchorId },
+    avatars: activeAvatars.filter((item) => item.connected).slice(0, 16).map((item) => ({
+      id: item.persona.id, name: item.persona.name.slice(0, 100), muted: item.audio.isMuted,
+      gain: item.audio.volume, cued: item.speaking,
+    })),
+    sourceSceneId: programScene?.id ?? null,
+    sources: (programScene?.sources ?? []).filter((source) => source.isVisible &&
+      source.type !== 'text' && source.type !== 'audio').slice(0, 50).map((source) => ({
+      id: source.id, name: (source.name || source.type).slice(0, 100), kind: source.type,
+      landscape: { x: source.x / DIRECTOR_SOURCE_WIDTH, y: source.y / DIRECTOR_SOURCE_HEIGHT,
+        width: source.width / DIRECTOR_SOURCE_WIDTH, height: source.height / DIRECTOR_SOURCE_HEIGHT },
+      portrait: source.portraitRect ?? null, color: source.colorAdjustments ?? NEUTRAL_SOURCE_COLOR,
+    })),
+    videoReady: Boolean(activeVideoUrl),
+    rundown: { status: rundown.snapshot.status, segment: rundown.snapshot.currentSegment?.title?.slice(0, 120) ?? null },
+  }, handleDirectorCommand, () => ({
+    bufferedSeconds: Math.floor(clipBufferRef.current?.getBufferedSeconds() ?? 0),
+    videoPaused: canvasRef.current?.getVideoElement()?.paused ?? true,
+    meters: {
+      mic: levels.mic, music: levels.music, video: levels.video,
+      avatars: Object.fromEntries(activeAvatars.filter((a) => a.connected).slice(0, 16)
+        .map(({ persona }) => [persona.id, avatarLevels[`avatar:${persona.id}`] ?? 0])),
+    },
+  }));
+  const [directorRevokeError, setDirectorRevokeError] = useState(false);
 
   // ── scream handler ─────────────────────────────────────────────────────────
 
@@ -2133,7 +2261,7 @@ const App: FC = () => {
     guestVolumes,
     handleActivateCitation,
     handleBroadcast,
-    handleDirectorCommand,
+    remoteDirector,
     handleMediaDelete,
     handleMediaUpload,
     handleMultiviewTake,
@@ -2266,12 +2394,37 @@ const App: FC = () => {
         <StudioHeader {...shell} />
 
       <AuthStatusBanner />
+      {anchors.sharedListening && (
+        <aside className="flex flex-wrap items-center gap-2 bg-gray-900 px-3 py-1 text-xs text-gray-200">
+          <span className="mr-auto">Avatar context sharing on{anchors.micAnchorId ? ' · anchor mic enabled' : ''}</span>
+          {anchors.micAnchorId && (
+            <button type="button" className="rounded bg-gray-700 px-3 py-1" onClick={anchors.stopMicrophone}>Turn off anchor mic</button>
+          )}
+          <button type="button" className="rounded bg-gray-700 px-3 py-1" onClick={anchors.toggleSharedListening}>Stop sharing context</button>
+        </aside>
+      )}
+      {remoteDirector.invite && (
+        <aside className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-1 text-xs text-gray-200">
+          <span>{directorRevokeError ? 'Studio stopped accepting commands; revocation was not confirmed.' : 'Remote Director handoff enabled'}</span>
+          <button type="button" className="rounded bg-red-900 px-3 py-1 font-bold text-white" onClick={() => {
+            remoteDirector.stop();
+            if (sessionToken) void revokeDirectorToken(guestRoomId, sessionToken).catch(() => setDirectorRevokeError(true));
+          }}>End handoff</button>
+        </aside>
+      )}
+      {!remoteDirector.invite && directorRevokeError && (
+        <p role="alert" className="bg-red-900 px-3 py-1 text-xs">
+          The Studio is disconnected. The server did not confirm link revocation.
+        </p>
+      )}
 
       {/* ── main body: Director Mode replaces the whole studio surface ── */}
       {director.enabled ? (
         <DirectorMode
           scenes={sceneLibrary.scenes}
-          activeScene={activeScene}
+          activeScene={programScene}
+          avatarStreams={avatarStreams}
+          guestStreams={guestConnections.map((guest) => ({ id: guest.id, stream: guest.stream, displayName: guest.displayName }))}
           programLayout={layout}
           cameraStream={cameraStream}
           screenStream={screenStream}
