@@ -8,11 +8,13 @@ import GraphicsOverlay from '../GraphicsOverlay';
 import MediaBin from '../MediaBin';
 import MediaPreview from '../MediaPreview';
 import MusicPlayer from '../MusicPlayer';
-import { Music, Palette, Radio, Trophy, Video, X } from 'lucide-react';
+import { Music, Palette, Radio, Trophy, Video, X, Clapperboard } from 'lucide-react';
+import LiveReviewDeskPanel, { canOpenPrivateReviewDesk } from './LiveReviewDeskPanel';
 
 export const StudioTabs: FC<StudioTabsProps> = (props) => {
   const { refreshProfile } = useAuth();
   const { activeAudioId, activeImageId, activeTab, activeVideoId, appState, assets, branding, destinations, engineGraphics, graphicsState, handleMediaDelete, handleMediaUpload, handleToggleMedia, isMobile, mediaError, mediaTab, musicVolume, setActiveTab, setBranding, setDestinations, setEngineGraphics, setGraphicsState, setMediaError, setMediaTab, setMusicElement, setMusicVolume, setVideoVolume, studioContent, user, userProfile, videoVolume } = props;
+  const canReview = canOpenPrivateReviewDesk(user?.email, userProfile?.role);
   return (
     <>
           <div className={`flex flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
@@ -54,6 +56,12 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
             >
               <Trophy size={20} />
             </button>
+            {canReview && <button type="button"
+              onClick={() => setActiveTab('live-review-desk')}
+              className={`p-3 rounded-xl ${activeTab === 'live-review-desk' ? 'bg-brand-500' : 'text-gray-500'}`}
+              title="Private Live Review Desk"
+              aria-label="Private Live Review Desk"
+            ><Clapperboard size={20} /></button>}
           </nav>
         )}
 
@@ -61,6 +69,7 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
         <main aria-label="Studio workspace" className="flex-1 flex flex-col bg-dark-950 overflow-hidden">
           <div className={activeTab === 'studio' ? 'flex min-h-0 flex-1' : 'hidden'}>{studioContent}</div>
 
+          {activeTab === 'live-review-desk' && canReview && <LiveReviewDeskPanel />}
           {activeTab === 'media' && (
             <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
               {/* Library errors sit above both panes so they are never buried
@@ -211,6 +220,11 @@ export const StudioTabs: FC<StudioTabsProps> = (props) => {
               {label}
             </button>
           ))}
+          {canReview && <button type="button" onClick={() => setActiveTab('live-review-desk')}
+            aria-label="Private Live Review Desk"
+            className={`flex-1 flex flex-col items-center py-2 gap-1 text-[10px] font-medium ${activeTab === 'live-review-desk' ? 'text-brand-400' : 'text-gray-500'}`}>
+            <Clapperboard size={20} />Review
+          </button>}
         </nav>
       )}
     </>
