@@ -230,7 +230,7 @@ const App: FC = () => {
   // sidebar / bottom-tab navigation
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'studio' | 'destinations' | 'branding' | 'media' | 'graphics' | 'chat'
+    'studio' | 'destinations' | 'branding' | 'media' | 'graphics' | 'chat' | 'live-review-desk'
   >(() => new URLSearchParams(window.location.search).get('tab') === 'destinations' ? 'destinations' : 'studio');
 
   // Switcher: program/preview multiview
