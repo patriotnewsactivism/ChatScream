@@ -67,7 +67,8 @@ export type StudioTab =
   | 'branding'
   | 'media'
   | 'graphics'
-  | 'chat';
+  | 'chat'
+  | 'live-review-desk';
 
 export interface StudioShellProps {
   // identity / session
