@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest } from '../apiClient';
+import { apiRequest, buildWsUrl } from '../apiClient';
 
 const originalWindow = globalThis.window;
 const fetchMock = vi.fn();
@@ -19,6 +19,7 @@ describe('apiRequest', () => {
   afterEach(() => {
     fetchMock.mockReset();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     if (originalWindow) {
       Object.defineProperty(globalThis, 'window', {
         value: originalWindow,
@@ -26,6 +27,26 @@ describe('apiRequest', () => {
       });
     }
   });
+
+  it.each(['https://api.chatscream.live', ''])(
+    'keeps login and sockets on the temporary studio when the API base is "%s"',
+    async (base) => {
+      const origin = 'https://chatscream.donmatthews.live';
+      vi.stubGlobal('window', { location: new URL(origin) });
+      vi.stubEnv('VITE_API_BASE_URL', base);
+      fetchMock.mockResolvedValueOnce(jsonResponse(503, { message: 'Unavailable' }));
+
+      await expect(
+        apiRequest('/api/auth/login', { method: 'POST', body: { email: 'test@example.com' } }),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${origin}/api/auth/login`,
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(buildWsUrl('/ws/signal/test')).toBe('wss://chatscream.donmatthews.live/ws/signal/test');
+    },
+  );
 
   it('falls back to api subdomain when same-origin API is unavailable', async () => {
     Object.defineProperty(globalThis, 'window', {
