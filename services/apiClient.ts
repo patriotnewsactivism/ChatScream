@@ -66,7 +66,14 @@ const getFallbackApiBaseUrls = (): string[] => {
   return Array.from(candidates);
 };
 
+// This full-stack deployment serves the studio, auth and WebSockets together.
+// Keep sign-ins here even if the bundle was built for the former API domain.
+const TEMPORARY_STUDIO_ORIGIN = 'https://chatscream.donmatthews.live';
+
 export const getApiBaseUrl = (): string => {
+  if (typeof window !== 'undefined' && window.location.origin === TEMPORARY_STUDIO_ORIGIN) {
+    return TEMPORARY_STUDIO_ORIGIN;
+  }
   const rawValue = String(import.meta.env.VITE_API_BASE_URL || '').trim();
   return rawValue ? trimTrailingSlash(rawValue) : '';
 };
