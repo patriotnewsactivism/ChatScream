@@ -87,7 +87,7 @@ const defaultGetCloudUsage = async (uid) => {
 // Default onboarding return/refresh URLs when the client does not supply
 // its own. APP_BASE_URL is the public app origin (see .env.example).
 const getAppBaseUrl = () =>
-  String(process.env.APP_BASE_URL || 'https://chatscream.live').replace(/\/$/, '');
+  String(process.env.APP_BASE_URL || 'https://chatscream.donmatthews.live').replace(/\/$/, '');
 
 const isHttpUrl = (value) => {
   try {
@@ -103,7 +103,7 @@ const isCheckoutReturnUrl = (value) => {
   const url = new URL(value);
   const base = new URL(getAppBaseUrl());
   return url.origin === base.origin ||
-    (url.protocol === 'https:' && (url.hostname === 'chatscream.live' || url.hostname.endsWith('.chatscream.live'))) ||
+    (url.protocol === 'https:' && url.hostname === 'chatscream.donmatthews.live') ||
     (process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1'].includes(url.hostname));
 };
 

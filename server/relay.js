@@ -50,9 +50,9 @@ import {
 const port = Number(process.env.PORT || 10000);
 const graceMs = Number(process.env.RELAY_RECONNECT_GRACE_MS || 30000);
 const standbyDelayMs = Number(process.env.RELAY_STANDBY_DELAY_MS || 3000);
-const authBase = String(process.env.RELAY_AUTH_BASE_URL || 'https://www.chatscream.live').replace(/\/$/, '');
+const authBase = String(process.env.RELAY_AUTH_BASE_URL || 'https://chatscream.donmatthews.live').replace(/\/$/, '');
 const allowedOrigins = new Set(
-  String(process.env.CORS_ORIGINS || 'https://www.chatscream.live,https://chatscream.live')
+  String(process.env.CORS_ORIGINS || 'https://chatscream.donmatthews.live')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean),

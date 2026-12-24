@@ -13,7 +13,7 @@ describe('Cloud Run YouTube destination callback interceptor', () => {
       userId: 'u1',
       timestamp: Date.now(),
       nonce: 'nonce-1',
-      returnOrigin: 'https://chatscream.live',
+      returnOrigin: 'https://chatscream.donmatthews.live',
     });
     const req = {
       url: `/api/auth/oauth/google/callback?code=test-code&state=${encodeURIComponent(state)}`,
@@ -28,7 +28,7 @@ describe('Cloud Run YouTube destination callback interceptor', () => {
     expect(maybeForwardYouTubeDestinationOAuth(req, res)).toBe(true);
     expect(res.statusCode).toBe(302);
     const location = new URL(headers.get('Location') || '');
-    expect(location.origin).toBe('https://chatscream.live');
+    expect(location.origin).toBe('https://chatscream.donmatthews.live');
     expect(location.pathname).toBe('/oauth/callback');
     expect(location.searchParams.get('platform')).toBe('youtube');
     expect(location.searchParams.get('code')).toBe('test-code');

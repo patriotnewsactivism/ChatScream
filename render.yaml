@@ -44,6 +44,6 @@ services:
       - key: AUTH_STATE_SECRET
         generateValue: true
       - key: APP_BASE_URL
-        value: https://www.chatscream.live
+        value: https://chatscream.donmatthews.live
       - key: CORS_ORIGINS
-        value: https://www.chatscream.live,https://chatscream.live,https://chatscream.vercel.app
+        value: https://chatscream.donmatthews.live,https://chatscream.vercel.app

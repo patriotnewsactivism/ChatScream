@@ -1,9 +1,8 @@
 const ALLOWED_FRONTEND_ORIGINS = new Set([
-  'https://www.chatscream.live',
-  'https://chatscream.live',
+  'https://chatscream.donmatthews.live',
 ]);
 
-const DEFAULT_FRONTEND_ORIGIN = 'https://www.chatscream.live';
+const DEFAULT_FRONTEND_ORIGIN = 'https://chatscream.donmatthews.live';
 const FORWARDED_QUERY_KEYS = [
   'code',
   'state',

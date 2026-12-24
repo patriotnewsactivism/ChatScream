@@ -15,7 +15,7 @@ const destinationState = (overrides: Record<string, unknown> = {}) =>
     userId: 'u1',
     timestamp: Date.now(),
     nonce: 'nonce-1',
-    returnOrigin: 'https://www.chatscream.live',
+    returnOrigin: 'https://chatscream.donmatthews.live',
     ...overrides,
   });
 
@@ -26,7 +26,7 @@ describe('Google callback destination routing', () => {
     expect(target).not.toBeNull();
 
     const url = new URL(String(target));
-    expect(url.origin).toBe('https://www.chatscream.live');
+    expect(url.origin).toBe('https://chatscream.donmatthews.live');
     expect(url.pathname).toBe('/oauth/callback');
     expect(url.searchParams.get('platform')).toBe('youtube');
     expect(url.searchParams.get('flow')).toBe('destination');
@@ -34,15 +34,15 @@ describe('Google callback destination routing', () => {
     expect(url.searchParams.get('state')).toBe(state);
   });
 
-  it('honours the originating ChatScream host and rejects foreign origins', () => {
-    const apex = new URL(
+  it('never returns to the expired chatscream.live domain and rejects foreign origins', () => {
+    const expired = new URL(
       String(
         buildYouTubeDestinationRedirectTarget({
           state: destinationState({ returnOrigin: 'https://chatscream.live' }),
         }),
       ),
     );
-    expect(apex.origin).toBe('https://chatscream.live');
+    expect(expired.origin).toBe('https://chatscream.donmatthews.live');
 
     const spoofed = new URL(
       String(
@@ -51,7 +51,7 @@ describe('Google callback destination routing', () => {
         }),
       ),
     );
-    expect(spoofed.origin).toBe('https://www.chatscream.live');
+    expect(spoofed.origin).toBe('https://chatscream.donmatthews.live');
   });
 
   it('leaves signed account-login state to the account sign-in handler', () => {

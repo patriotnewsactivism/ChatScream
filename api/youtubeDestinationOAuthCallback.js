@@ -1,6 +1,5 @@
 const ALLOWED_FRONTEND_ORIGINS = new Set([
-  'https://www.chatscream.live',
-  'https://chatscream.live',
+  'https://chatscream.donmatthews.live',
 ]);
 
 const parseDestinationState = (rawState) => {
@@ -27,7 +26,7 @@ export const forwardYouTubeDestinationOAuthCallback = (req, res) => {
   const requestedOrigin = String(statePayload.returnOrigin || '').trim();
   const frontendOrigin = ALLOWED_FRONTEND_ORIGINS.has(requestedOrigin)
     ? requestedOrigin
-    : 'https://www.chatscream.live';
+    : 'https://chatscream.donmatthews.live';
 
   const target = new URL('/oauth/callback', `${frontendOrigin}/`);
   target.searchParams.set('platform', 'youtube');

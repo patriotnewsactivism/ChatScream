@@ -13,7 +13,7 @@ configuration. Keep client secrets in that server environment.
    [YouTube authorization](https://developers.google.com/youtube/data/guides/authentication)
 2. In **Google Auth Platform → Clients**, open the **Web application** client
    for YouTube streaming. Register this authorized redirect URI exactly:
-   `https://api.chatscream.live/api/auth/oauth/google/callback`.
+   `https://chatscream.donmatthews.live/api/auth/oauth/google/callback`.
 3. Set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` on Hermes. The
    separate Google account sign-in client uses `GOOGLE_CLIENT_ID` and
    `GOOGLE_CLIENT_SECRET`.
@@ -36,7 +36,7 @@ configuration. Keep client secrets in that server environment.
    appropriate Advanced Access for users outside the app team.
    [Meta App Review](https://developers.facebook.com/docs/development/release/tech-providers/)
 3. In the Facebook Login settings, register
-   `https://www.chatscream.live/oauth/callback` under **Valid OAuth Redirect URIs**.
+   `https://chatscream.donmatthews.live/oauth/callback` under **Valid OAuth Redirect URIs**.
 4. Set `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET` on Hermes. In Studio,
    select **Destinations → Connect Facebook**, grant Page access, and pick
    the Page. That selection saves the destination. **Go Live** creates the
@@ -46,7 +46,7 @@ configuration. Keep client secrets in that server environment.
 
 ## Twitch and TikTok
 
-- **Twitch**. Register `https://www.chatscream.live/oauth/callback` in the
+- **Twitch**. Register `https://chatscream.donmatthews.live/oauth/callback` in the
   Twitch Developer Console and set `TWITCH_CLIENT_ID` and
   `TWITCH_CLIENT_SECRET` on Hermes. Use **Connect Twitch** in Studio. The
   authorized stream key is fetched at broadcast start.
@@ -58,7 +58,7 @@ configuration. Keep client secrets in that server environment.
 
 ## Verify on Hermes
 
-1. Check `https://api.chatscream.live/api/public/capabilities`. A provider
+1. Check `https://chatscream.donmatthews.live/api/public/capabilities`. A provider
    must appear as enabled before its connect button is offered. This check
    verifies server configuration. Complete OAuth consent in Studio to verify
    the redirect and granted permissions.

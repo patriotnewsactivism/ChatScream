@@ -28,7 +28,7 @@ describe('OAuth redirect URI is canonical, not host-derived', () => {
   });
 
   it('pins the canonical API origin that is registered with the providers', () => {
-    expect(source).toContain("const CANONICAL_API_BASE_URL = 'https://api.chatscream.live'");
+    expect(source).toContain("const CANONICAL_API_BASE_URL = 'https://chatscream.donmatthews.live'");
   });
 
   it('prefers an explicit SERVER_BASE_URL / API_BASE_URL override', () => {
