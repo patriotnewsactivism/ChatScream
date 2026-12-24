@@ -22,7 +22,7 @@ export class StripeConnectService {
       },
       business_profile: {
         mcc: '5815',
-        url: businessProfile.url || 'https://chatscream.live',
+        url: businessProfile.url || 'https://chatscream.donmatthews.live',
         ...businessProfile,
       },
       metadata: {

@@ -24,20 +24,21 @@ describe('provider callback URLs are exact', () => {
     // answered "Error 400: redirect_uri_mismatch" — the API callback is the
     // one registered on the YouTube OAuth client.
     expect(YOUTUBE_PRODUCTION_REDIRECT_URI).toBe(
-      'https://api.chatscream.live/api/auth/oauth/google/callback',
+      'https://chatscream.donmatthews.live/api/auth/oauth/google/callback',
     );
   });
 
   it('sends Facebook authorization to the web app callback', () => {
-    expect(CANONICAL_FRONTEND_CALLBACK).toBe('https://www.chatscream.live/oauth/callback');
+    expect(CANONICAL_FRONTEND_CALLBACK).toBe('https://chatscream.donmatthews.live/oauth/callback');
   });
 
   it('never swaps the two provider callback strategies', () => {
     // YouTube must not land on the web app, and Facebook must not land on the
     // API: each provider has only its own value registered.
     expect(YOUTUBE_PRODUCTION_REDIRECT_URI).not.toBe(CANONICAL_FRONTEND_CALLBACK);
-    expect(new URL(YOUTUBE_PRODUCTION_REDIRECT_URI).host).toBe('api.chatscream.live');
-    expect(new URL(CANONICAL_FRONTEND_CALLBACK).host).toBe('www.chatscream.live');
+    // One origin serves both, so the paths are what keep them apart.
+    expect(new URL(YOUTUBE_PRODUCTION_REDIRECT_URI).pathname).toBe('/api/auth/oauth/google/callback');
+    expect(new URL(CANONICAL_FRONTEND_CALLBACK).pathname).toBe('/oauth/callback');
   });
 
   it('pins https, the exact host, and no trailing slash', () => {

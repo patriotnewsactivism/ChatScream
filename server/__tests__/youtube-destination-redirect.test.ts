@@ -12,7 +12,7 @@ describe('YouTube destination OAuth redirect', () => {
     // it by import, so a second copy can never drift out of sync.
     const config = read('services/oauthProviderConfig.ts');
     expect(config).toContain(
-      "'https://api.chatscream.live/api/auth/oauth/google/callback'",
+      "'https://chatscream.donmatthews.live/api/auth/oauth/google/callback'",
     );
 
     const source = read('services/oauthService.ts');

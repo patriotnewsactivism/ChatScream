@@ -40,7 +40,7 @@ describe('Facebook Page Live OAuth configuration', () => {
     const chatAggregator = read('services/chatAggregator.ts');
 
     expect(providerConfig).toContain(
-      "export const CANONICAL_FRONTEND_CALLBACK = 'https://www.chatscream.live/oauth/callback'",
+      "export const CANONICAL_FRONTEND_CALLBACK = 'https://chatscream.donmatthews.live/oauth/callback'",
     );
     expect(oauthService).toContain('scopes: [...FACEBOOK_PAGE_OAUTH_SCOPES]');
     expect(fs.existsSync(path.join(root, 'components/OAuthSetup.tsx'))).toBe(false);

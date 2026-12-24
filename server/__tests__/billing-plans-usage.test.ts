@@ -178,8 +178,8 @@ describe('billing router (item 21 endpoints)', () => {
       priceId,
       userId: 'user-1',
       userEmail: 'creator@example.com',
-      successUrl: 'https://chatscream.live/success',
-      cancelUrl: 'https://chatscream.live/cancel',
+      successUrl: 'https://chatscream.donmatthews.live/success',
+      cancelUrl: 'https://chatscream.donmatthews.live/cancel',
     });
 
     const legacy = await fetch(`${base}/api/billing/create-checkout`, {
@@ -212,8 +212,8 @@ describe('billing router (item 21 endpoints)', () => {
       priceId,
       userId: 'user-1',
       userEmail: 'creator@example.com',
-      successUrl: 'https://chatscream.live/success',
-      cancelUrl: 'https://chatscream.live/cancel',
+      successUrl: 'https://chatscream.donmatthews.live/success',
+      cancelUrl: 'https://chatscream.donmatthews.live/cancel',
     });
 
     const unknown = await fetch(`${base}/api/billing/create-checkout`, {

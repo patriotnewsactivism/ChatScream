@@ -3,7 +3,7 @@
 // Two separate production outages came from these values being duplicated
 // across the codebase instead of living in one place:
 //
-//   * The YouTube destination flow sent redirect_uri=https://www.chatscream.live
+//   * The YouTube destination flow sent redirect_uri=<web app origin>
 //     /oauth/callback — the *web app's* callback — instead of the API callback
 //     Google actually has registered, so Google answered
 //     "Error 400: redirect_uri_mismatch" before the user could even sign in.
@@ -49,16 +49,17 @@ export const FACEBOOK_GRAPH_API_VERSION = DEFAULT_FACEBOOK_GRAPH_API_VERSION;
  * Protocol, host, path and the absence of a trailing slash all matter.
  */
 export const YOUTUBE_PRODUCTION_REDIRECT_URI =
-  'https://api.chatscream.live/api/auth/oauth/google/callback';
+  'https://chatscream.donmatthews.live/api/auth/oauth/google/callback';
 
 /**
  * Where providers that hand the code back to the web app return to.
  *
- * `www` is canonical: vercel.json 308-redirects the apex to www, and a redirect
- * mid-OAuth would drop the query string, so the apex host must never appear in
- * an authorization request even when the user typed it.
+ * chatscream.donmatthews.live serves the web app, the API and the WebSockets
+ * from one Node server, so the frontend and API callbacks share its origin.
+ * (The old chatscream.live domain expired in December 2026; nothing may point
+ * at it, because whoever registers it next would receive these redirects.)
  */
-export const CANONICAL_FRONTEND_CALLBACK = 'https://www.chatscream.live/oauth/callback';
+export const CANONICAL_FRONTEND_CALLBACK = 'https://chatscream.donmatthews.live/oauth/callback';
 
 /** Hosts that are allowed to use a loopback callback instead of production. */
 export const LOCAL_DEV_HOSTNAMES = ['localhost', '127.0.0.1'] as const;

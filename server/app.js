@@ -169,8 +169,6 @@ const parseAllowedOrigins = () => {
     'http://127.0.0.1:5173',
     'http://localhost:8787',
     'http://127.0.0.1:8787',
-    'https://chatscream.live',
-    'https://www.chatscream.live',
     'https://chatscream.donmatthews.live',
   ];
   const allOrigins = new Set();
@@ -990,7 +988,8 @@ const getServerBaseUrl = (req) => {
 // from the request's Host header: reaching the same service through its
 // *.run.app URL (or any other alias) would otherwise build a redirect_uri that
 // Google has never seen and fail the whole sign-in with redirect_uri_mismatch.
-const CANONICAL_API_BASE_URL = 'https://api.chatscream.live';
+// chatscream.donmatthews.live runs the API and the web app on one origin.
+const CANONICAL_API_BASE_URL = 'https://chatscream.donmatthews.live';
 
 const isLocalHostBaseUrl = (value) => {
   try {
