@@ -181,7 +181,7 @@ const existingTiers = [
     features: [
       'Multistreaming to 5 destinations',
       'Unlimited local device streaming',
-      '8 included cloud recording hours / month',
+      '8 cloud recording hours / month once cloud recording launches',
       'Unlimited saved scenes',
       '2 remote cameras',
       'Custom branding',

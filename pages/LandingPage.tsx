@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import AuthStatusBanner from '../components/AuthStatusBanner';
 import { getPublicPlans, formatPrice } from '../services/stripe';
+import { buildApiUrl } from '../services/apiClient';
 import {
   Play,
   Radio,
@@ -47,7 +48,7 @@ const CAPABILITIES = [
   {
     icon: Radio,
     title: 'Simulcast to 9 destinations',
-    body: 'YouTube, Facebook, Twitch and TikTok connect with one click. Kick, X, Rumble, LinkedIn and any custom RTMP server take a server URL and stream key.',
+    body: 'YouTube and Facebook connect with one click. Twitch, TikTok, Kick, X, Rumble, LinkedIn and any custom RTMP server take a server URL and stream key.',
   },
   {
     icon: Layers,
@@ -139,8 +140,7 @@ const LandingPage: React.FC = () => {
   useEffect(() => {
     const fetchLeaderboard = async () => {
       try {
-        const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-        const res = await fetch(`${apiBase}/api/leaderboard`);
+        const res = await fetch(buildApiUrl('/api/leaderboard'));
         if (res.ok) {
           const data = await res.json();
           if (data.entries && data.entries.length > 0) {
@@ -312,7 +312,7 @@ const LandingPage: React.FC = () => {
           </div>
 
           <p className="mt-4 text-xs text-gray-500">
-            No install, no download. Free tier streams to 2 destinations at 720p.
+            No install, no download. The free plan streams to 1 destination at 720p.
           </p>
 
           <div className="mt-12 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-gray-500">
@@ -458,7 +458,7 @@ const LandingPage: React.FC = () => {
               <h2 className="text-2xl md:text-3xl font-black tracking-tight">Top Screamers</h2>
             </div>
             <p className="mt-2 text-sm text-gray-400">
-              Live from the platform, refreshed every 30 seconds.
+              Ranked by ChatScreams received. Refreshes every 30 seconds.
             </p>
 
             <div className="mt-8 divide-y divide-gray-800 rounded-2xl border border-gray-800 overflow-hidden">
@@ -576,7 +576,7 @@ const LandingPage: React.FC = () => {
                 <span className="font-black tracking-tight">CHATSCREAM</span>
               </div>
               <p className="mt-2 text-xs text-gray-500">
-                A live production studio for the field. Houston, TX.
+                A live production studio for the field.
               </p>
             </div>
 

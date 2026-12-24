@@ -39,7 +39,8 @@ import {
   consumePasswordResetToken,
   savePasswordResetToken,
   saveSession,
-  seedLeaderboard,
+  purgeSeededLeaderboard,
+  getPublicLeaderboard,
   updateLeaderboardEntry,
   resetWeeklyLeaderboard,
   getWeeklyWinners,
@@ -474,8 +475,7 @@ app.use(
 app.get(
   '/api/leaderboard',
   asyncHandler(async (_req, res) => {
-    const entries = loadState().leaderboard || [];
-    res.json({ entries });
+    res.json({ entries: getPublicLeaderboard() });
   }),
 );
 
@@ -2984,18 +2984,37 @@ app.get('/api/config/oauth', requireAuth, (_req, res) => {
   });
 });
 
+// Public lookup for a scream link: confirms the streamer exists and returns
+// the name to show viewers. Nothing else about the account is exposed.
+app.get(
+  '/api/scream/streamer/:uid',
+  asyncHandler(async (req, res) => {
+    const uid = String(req.params.uid || '').trim().slice(0, 128);
+    const record = uid ? await getUserByUid(uid) : null;
+    if (!record) {
+      res.status(404).json({ message: 'Streamer not found.' });
+      return;
+    }
+    res.json({
+      uid,
+      displayName: String(record.profile?.displayName || '').trim() || 'this streamer',
+    });
+  }),
+);
+
 app.get('/api/public/capabilities', (_req, res) => {
   res.json(getBackendCapabilities());
 });
 
 // Diagnostic: non-secret OAuth config for debugging redirect_uri_mismatch.
+// Admin-only: it maps the whole OAuth setup, which strangers don't need.
 //
 // OAuth client IDs are public by design — they are embedded in the frontend
 // bundle and in every authorization URL — so reporting them in full is safe,
 // and necessary: truncating to 12 characters showed only the shared project
 // number, which made two *different* clients look identical here. Client
 // secrets are never included; only whether one is configured.
-app.get('/api/public/oauth-debug', (req, res) => {
+app.get('/api/public/oauth-debug', requireAuth, requireAdmin, (req, res) => {
   const oauth = getConfig('oauth') || {};
   const envRedirectUri = String(process.env.VITE_OAUTH_REDIRECT_URI || '').trim();
   const envYtClientId = String(process.env.YOUTUBE_CLIENT_ID || '').trim();

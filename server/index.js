@@ -22,7 +22,7 @@ import {
   flushState,
   getSession,
   initIdentityStorage,
-  seedLeaderboard,
+  purgeSeededLeaderboard,
   setScreamBroadcaster,
   setScreamQueuedBroadcaster,
 } from './store.js';
@@ -257,7 +257,7 @@ const startServer = async () => {
   try {
     warnVaultUnconfigured();
     const identityStorage = await initIdentityStorage();
-    seedLeaderboard();
+    purgeSeededLeaderboard();
     // Automated broadcasting (item 15): the scheduler fires due
     // schedules from the durable broadcast store with no phone or
     // computer connected. Disable with BROADCAST_SCHEDULER_ENABLED=false.

@@ -54,7 +54,11 @@ const ScreamDonation: React.FC<ScreamDonationProps> = ({ streamerUid, streamerNa
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const effectiveAmount = customAmount ? Math.max(5, Number(customAmount)) : selectedAmount;
+  const parsedCustom = Number(customAmount);
+  const effectiveAmount =
+    customAmount && Number.isFinite(parsedCustom)
+      ? Math.min(500, Math.max(5, parsedCustom))
+      : selectedAmount;
 
   const handleCheckout = async () => {
     if (effectiveAmount < 5) {
@@ -180,11 +184,11 @@ const ScreamDonation: React.FC<ScreamDonationProps> = ({ streamerUid, streamerNa
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           placeholder="Type your message..."
-          maxLength={300}
+          maxLength={200}
           rows={3}
           className="w-full bg-dark-950 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:border-brand-500 focus:ring-1 focus:ring-brand-500 outline-none resize-none"
         />
-        <div className="text-right text-xs text-gray-600 mt-0.5">{message.length}/300</div>
+        <div className="text-right text-xs text-gray-600 mt-0.5">{message.length}/200</div>
       </div>
 
       {error && (
@@ -210,7 +214,7 @@ const ScreamDonation: React.FC<ScreamDonationProps> = ({ streamerUid, streamerNa
       </button>
 
       <p className="text-center text-xs text-gray-600 mt-3">
-        Secure payment via Stripe. Counts towards the weekly leaderboard.
+        Secure payment via Stripe. Counts toward their leaderboard rank.
       </p>
     </div>
   );
