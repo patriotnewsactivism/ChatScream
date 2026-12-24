@@ -67,7 +67,7 @@ const TermsPage: FC = () => {
             <h2 className="text-2xl font-semibold text-white">Contact</h2>
             <p className="text-gray-300">
               For questions about these Terms, contact us at
-              <a href="mailto:legal@ChatScream.live" className="text-brand-400 hover:text-brand-300"> legal@ChatScream.live</a>.
+              <a href="mailto:legal@donmatthews.live" className="text-brand-400 hover:text-brand-300"> legal@donmatthews.live</a>.
             </p>
           </section>
         </div>
