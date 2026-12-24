@@ -366,7 +366,14 @@ async function handleCheckoutCompleted(session, { getUserByUid, putUser }) {
       }
 
       // Approved: credit the leaderboard, post the chat message, air it.
-      updateLeaderboardEntry(streamerUid, amount);
+      let streamerName = '';
+      try {
+        const streamerRecord = await getUserByUid(streamerUid);
+        streamerName = streamerRecord?.profile?.displayName || '';
+      } catch {
+        // The leaderboard falls back to a generic name; the scream still airs.
+      }
+      updateLeaderboardEntry(streamerUid, amount, streamerName);
       addChatMessage({
         id: screamId,
         userId: 'system',

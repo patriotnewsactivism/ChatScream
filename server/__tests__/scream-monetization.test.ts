@@ -832,7 +832,7 @@ describe('Stripe webhook (scream monetization)', () => {
     const res = mockRes();
     await handler({ headers: { 'stripe-signature': signature }, body }, res);
     expect(res.statusCode).toBe(200);
-    expect(mockState.updateLeaderboardEntry).toHaveBeenCalledWith(streamerUid, 10);
+    expect(mockState.updateLeaderboardEntry).toHaveBeenCalledWith(streamerUid, 10, expect.any(String));
     expect(mockState.broadcastScreamAlert).toHaveBeenCalledWith(
       streamerUid,
       expect.objectContaining({ donorName: 'Fan', amount: 10 }),

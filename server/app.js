@@ -39,7 +39,8 @@ import {
   consumePasswordResetToken,
   savePasswordResetToken,
   saveSession,
-  seedLeaderboard,
+  purgeSeededLeaderboard,
+  getPublicLeaderboard,
   updateLeaderboardEntry,
   resetWeeklyLeaderboard,
   getWeeklyWinners,
@@ -474,8 +475,7 @@ app.use(
 app.get(
   '/api/leaderboard',
   asyncHandler(async (_req, res) => {
-    const entries = loadState().leaderboard || [];
-    res.json({ entries });
+    res.json({ entries: getPublicLeaderboard() });
   }),
 );
 

@@ -210,7 +210,7 @@ const ScreamDonation: React.FC<ScreamDonationProps> = ({ streamerUid, streamerNa
       </button>
 
       <p className="text-center text-xs text-gray-600 mt-3">
-        Secure payment via Stripe. Counts towards the weekly leaderboard.
+        Secure payment via Stripe. Counts toward the streamer's leaderboard rank.
       </p>
     </div>
   );

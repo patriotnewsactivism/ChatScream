@@ -411,7 +411,7 @@ const AuthPage: React.FC = () => {
               </div>
               <p className="mt-3 text-xs text-gray-500 text-center">
                 {googleSignInSupported
-                  ? 'Google sign-in is available. Additional providers will appear when enabled by backend capabilities.'
+                  ? 'Use the Google account you want tied to your studio.'
                   : authCapabilityMessage}
               </p>
             </>

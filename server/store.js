@@ -871,29 +871,56 @@ export const listJournalismRedactionsForRecording = (recordingId) =>
 export const putJournalismRedaction = (record) => putJournalismRecord('redactions', record);
 export const getJournalismRedaction = (id) => journalismCollection('redactions')[id] || null;
 
-export const seedLeaderboard = () =>
+// Older builds seeded the public leaderboard with made-up streamers so the
+// landing page never looked empty. Those names were shown as "live from the
+// platform", so strip them from any state file that still holds them. Real
+// entries always carry a uid; the seeded ones never did.
+const SEEDED_LEADERBOARD_NAMES = new Set([
+  'StreamKingXL',
+  'NovaBlastLive',
+  'VortexCaster',
+  'PixelHeroTV',
+  'ChaosCrafter',
+  'ZeroCoolGaming',
+  'LunaticStreamer',
+  'SurgeWave99',
+  'EchoBlitz',
+  'TurboHostPro',
+]);
+
+export const purgeSeededLeaderboard = () =>
   writeState((state) => {
-    if (state.leaderboard && state.leaderboard.length > 0) return;
-    state.leaderboard = [
-      { rank: 1, username: 'StreamKingXL', screams: 847, donated: 1240, weeklyGain: 12 },
-      { rank: 2, username: 'NovaBlastLive', screams: 634, donated: 890, weeklyGain: 8 },
-      { rank: 3, username: 'VortexCaster', screams: 521, donated: 730, weeklyGain: 5 },
-      { rank: 4, username: 'PixelHeroTV', screams: 418, donated: 610, weeklyGain: 3 },
-      { rank: 5, username: 'ChaosCrafter', screams: 379, donated: 560, weeklyGain: 2 },
-      { rank: 6, username: 'ZeroCoolGaming', screams: 312, donated: 445, weeklyGain: 1 },
-      { rank: 7, username: 'LunaticStreamer', screams: 271, donated: 390, weeklyGain: 0 },
-      { rank: 8, username: 'SurgeWave99', screams: 234, donated: 320, weeklyGain: -1 },
-      { rank: 9, username: 'EchoBlitz', screams: 198, donated: 285, weeklyGain: -2 },
-      { rank: 10, username: 'TurboHostPro', screams: 156, donated: 210, weeklyGain: -3 },
-    ];
+    if (!Array.isArray(state.leaderboard) || state.leaderboard.length === 0) return;
+    const real = state.leaderboard.filter(
+      (entry) => entry && (entry.uid || !SEEDED_LEADERBOARD_NAMES.has(entry.username)),
+    );
+    if (real.length === state.leaderboard.length) return;
+    real.sort((a, b) => (b.screams || 0) - (a.screams || 0));
+    real.forEach((entry, i) => {
+      entry.rank = i + 1;
+    });
+    state.leaderboard = real;
   });
+
+/**
+ * The public view of the leaderboard: ranks, display names and scream counts
+ * only. Streamer uids and donation totals stay server-side.
+ */
+export const getPublicLeaderboard = () =>
+  (loadState().leaderboard || []).map((entry) => ({
+    rank: entry.rank,
+    username: entry.username,
+    screams: entry.screams || 0,
+    weeklyGain: entry.weeklyGain || 0,
+  }));
+
 // ── Leaderboard ─────────────────────────────────────────────────────────────
 
 /**
  * Update (or create) a leaderboard entry when a scream donation is received.
  * Tracks scream count and total donated per streamer, re-ranks after each update.
  */
-export const updateLeaderboardEntry = (streamerUid, amount) =>
+export const updateLeaderboardEntry = (streamerUid, amount, displayName) =>
   writeState((state) => {
     if (!state.leaderboard) state.leaderboard = [];
     if (!state.screamHistory) state.screamHistory = [];
@@ -901,13 +928,18 @@ export const updateLeaderboardEntry = (streamerUid, amount) =>
     // Find or create entry for this streamer
     let entry = state.leaderboard.find((e) => e.uid === streamerUid || e.username === streamerUid);
 
+    // Show the streamer's display name, never their internal uid.
+    const publicName = String(displayName || '').trim() || 'ChatScream creator';
+
     if (entry) {
       entry.screams = (entry.screams || 0) + 1;
       entry.donated = (entry.donated || 0) + amount;
+      if (!entry.uid) entry.uid = streamerUid;
+      if (displayName || entry.username === streamerUid) entry.username = publicName;
     } else {
       entry = {
         uid: streamerUid,
-        username: streamerUid,
+        username: publicName,
         screams: 1,
         donated: amount,
         weeklyGain: 0,
