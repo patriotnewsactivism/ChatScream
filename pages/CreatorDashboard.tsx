@@ -81,11 +81,7 @@ const CreatorDashboard: React.FC = () => {
   const screamLink =
     typeof window === 'undefined' || !userProfile?.uid
       ? ''
-      : `${window.location.origin}/scream/${encodeURIComponent(userProfile.uid)}${
-          userProfile.displayName
-            ? `?name=${encodeURIComponent(userProfile.displayName)}`
-            : ''
-        }`;
+      : `${window.location.origin}/scream/${encodeURIComponent(userProfile.uid)}`;
   const referralLink =
     typeof window === 'undefined' || !referralCode
       ? ''

@@ -2984,6 +2984,24 @@ app.get('/api/config/oauth', requireAuth, (_req, res) => {
   });
 });
 
+// Public lookup for a scream link: confirms the streamer exists and returns
+// the name to show viewers. Nothing else about the account is exposed.
+app.get(
+  '/api/scream/streamer/:uid',
+  asyncHandler(async (req, res) => {
+    const uid = String(req.params.uid || '').trim().slice(0, 128);
+    const record = uid ? await getUserByUid(uid) : null;
+    if (!record) {
+      res.status(404).json({ message: 'Streamer not found.' });
+      return;
+    }
+    res.json({
+      uid,
+      displayName: String(record.profile?.displayName || '').trim() || 'this streamer',
+    });
+  }),
+);
+
 app.get('/api/public/capabilities', (_req, res) => {
   res.json(getBackendCapabilities());
 });
