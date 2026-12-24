@@ -909,7 +909,8 @@ export const purgeSeededLeaderboard = () =>
 export const getPublicLeaderboard = () =>
   (loadState().leaderboard || []).map((entry) => ({
     rank: entry.rank,
-    username: entry.username,
+    // Older real entries stored the uid as the name; never show a uid.
+    username: entry.uid && entry.username === entry.uid ? 'ChatScream creator' : entry.username,
     screams: entry.screams || 0,
     weeklyGain: entry.weeklyGain || 0,
   }));

@@ -3007,13 +3007,14 @@ app.get('/api/public/capabilities', (_req, res) => {
 });
 
 // Diagnostic: non-secret OAuth config for debugging redirect_uri_mismatch.
+// Admin-only: it maps the whole OAuth setup, which strangers don't need.
 //
 // OAuth client IDs are public by design — they are embedded in the frontend
 // bundle and in every authorization URL — so reporting them in full is safe,
 // and necessary: truncating to 12 characters showed only the shared project
 // number, which made two *different* clients look identical here. Client
 // secrets are never included; only whether one is configured.
-app.get('/api/public/oauth-debug', (req, res) => {
+app.get('/api/public/oauth-debug', requireAuth, requireAdmin, (req, res) => {
   const oauth = getConfig('oauth') || {};
   const envRedirectUri = String(process.env.VITE_OAUTH_REDIRECT_URI || '').trim();
   const envYtClientId = String(process.env.YOUTUBE_CLIENT_ID || '').trim();
